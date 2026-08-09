@@ -10,21 +10,15 @@ from typing import Dict, Any, List, Callable, Optional
 class GoalExecutor:
     """
     异步目标驱动执行器 - 管理多轮工具调用循环
-    
-    渐进式软限制策略:
-    - 第1-9轮: 自由调用工具
-    - 第10轮: 软警告,提醒AI评估进度
-    - 第12轮: 要求AI输出阶段性分析(仍可调用工具)
-    - 第14-15轮: 最后冲刺窗口
-    - 第16轮: 强制移除工具,要求最终总结
+    无轮次限制，AI 自行决定何时结束
     """
     
-    # 限制参数
-    MAX_ITERATIONS = 16        # 最大迭代次数
-    WARN_ROUND = 10            # 软警告轮次
-    ANALYSIS_ROUND = 12        # 分析轮次
-    FINAL_WINDOW_START = 14    # 最后窗口开始
-    HARD_LIMIT = 16            # 硬性限制
+    # 限制参数（已禁用轮次限制）
+    MAX_ITERATIONS = 999       # 安全上限，远高于正常使用范围
+    # WARN_ROUND = 10          # 已注释：软警告
+    # ANALYSIS_ROUND = 12      # 已注释：阶段性分析
+    # FINAL_WINDOW_START = 14  # 已注释：最后冲刺窗口
+    # HARD_LIMIT = 16          # 已注释：硬性限制
     
     def __init__(
         self,
@@ -79,48 +73,9 @@ class GoalExecutor:
             
             iteration += 1
             
-            # ═══ 根据轮次构建工具列表 + 注入渐进式提示 ═══
+            # ═══ 根据轮次构建工具列表（轮次限制已禁用，工具始终可用） ═══
             current_tools = tools
             extra_messages = []
-            
-            if tool_round >= self.HARD_LIMIT:
-                # 硬性限制: 移除所有工具, 强制输出最终文本
-                current_tools = []
-                extra_messages.append({
-                    "role": "system",
-                    "content": (
-                        f"[系统指令] 工具调用已达{self.HARD_LIMIT}轮硬性上限。"
-                        "不允许再调用任何工具。请基于以上所有工具返回的结果，直接给出最终总结回复。"
-                    )
-                })
-            elif tool_round >= self.FINAL_WINDOW_START:
-                # 最后窗口: 仍可用工具, 但提示收尾
-                extra_messages.append({
-                    "role": "system",
-                    "content": (
-                        f"[系统提示] 工具调用已达{tool_round}轮，接近上限。"
-                        "请尽快收尾。如果关键信息已获取，建议直接输出分析结果。"
-                        "如仍需调用工具，请高效完成。"
-                    )
-                })
-            elif tool_round >= self.ANALYSIS_ROUND:
-                # 分析节点: 要求输出阶段性分析
-                extra_messages.append({
-                    "role": "system",
-                    "content": (
-                        f"[系统提示] 工具调用已达{tool_round}轮。"
-                        "请先输出一段阶段性分析，总结已获得的关键信息。"
-                        "然后评估：如果信息仍不充足，可继续调用工具；如果已充足，输出最终回复。"
-                    )
-                })
-            elif tool_round >= self.WARN_ROUND:
-                # 软警告
-                extra_messages.append({
-                    "role": "system",
-                    "content": (
-                        f"[系统提示] 工具调用已达{tool_round}轮，请注意控制调用次数，高效完成任务。"
-                    )
-                })
             
             # ═══ 调用AI ═══
             current_messages = [system_msg] + messages + extra_messages
