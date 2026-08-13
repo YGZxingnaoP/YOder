@@ -48,6 +48,7 @@ class DeepSeekToolsPort:
         """
         try:
             # DeepSeek使用标准流式,工具调用通过tool_calls字段返回
+            # 注意: DeepSeek 官方不支持 reasoning_effort 参数，仅支持 thinking.type
             params = {
                 "model": model,
                 "messages": messages,
@@ -56,8 +57,7 @@ class DeepSeekToolsPort:
                 "temperature": temperature,
                 "stream": True,
                 "extra_body": {
-                    "thinking": {"type": "enabled"},
-                    "reasoning_effort": thinking_level
+                    "thinking": {"type": "enabled"}
                 }
             }
             
@@ -77,12 +77,11 @@ class DeepSeekToolsPort:
                 
                 delta = chunk.choices[0].delta
                 
-                # 处理思考内容
+                # 处理思考内容（始终累积，不因 content 出现而丢弃）
                 if hasattr(delta, "reasoning_content") and delta.reasoning_content:
-                    if not has_started_content:
-                        if callback:
-                            callback("thinking", delta.reasoning_content)
-                        thinking_parts.append(delta.reasoning_content)
+                    if callback:
+                        callback("thinking", delta.reasoning_content)
+                    thinking_parts.append(delta.reasoning_content)
                 
                 # 处理文本内容
                 if hasattr(delta, "content") and delta.content:

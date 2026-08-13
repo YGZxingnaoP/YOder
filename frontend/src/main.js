@@ -741,8 +741,9 @@ class YOderApp {
     
     /**
      * 加载文件夹树
+     * @param {boolean} saveRecord - 是否将路径持久化到 files.json（切对话恢复时无需重复保存）
      */
-    async loadFolder() {
+    async loadFolder(saveRecord = true) {
         const pathInput = document.getElementById('file-path-input');
         const path = pathInput.value.trim();
         if (!path) return;
@@ -764,8 +765,8 @@ class YOderApp {
             fileList.innerHTML = '';
             fileList.appendChild(this.renderFileTree(data.tree));
             
-            // 保存路径到 files.json（如果当前有对话）
-            if (this.chatManager?.currentChatId) {
+            // 保存路径到 files.json（如果当前有对话且需要持久化）
+            if (saveRecord && this.chatManager?.currentChatId) {
                 await this.saveFilesToRecord();
             }
         } catch (error) {
@@ -775,12 +776,14 @@ class YOderApp {
     
     /**
      * 刷新文件列表（重新加载当前路径）
+     * @param {boolean} saveRecord - 是否持久化路径
      */
-    async refreshFolder() {
-        const pathInput = document.getElementById('file-path-input');
-        const path = pathInput.value.trim();
+    async refreshFolder(saveRecord = true) {
+        const path = this.loadedFolder || document.getElementById('file-path-input')?.value?.trim() || '';
         if (!path) return;
-        await this.loadFolder();
+        // 确保 input 显示的是当前刷新路径
+        document.getElementById('file-path-input').value = path;
+        await this.loadFolder(saveRecord);
     }
     
     /**
@@ -860,8 +863,8 @@ class YOderApp {
             if (data.path) {
                 this.loadedFolder = data.path;
                 pathInput.value = data.path;
-                // 从 API 加载新鲜的文件树
-                await this.refreshFolder();
+                // 从 API 加载新鲜的文件树（不重复持久化，路径未变）
+                await this.refreshFolder(false);
             } else {
                 fileList.innerHTML = '';
             }

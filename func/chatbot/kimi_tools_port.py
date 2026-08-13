@@ -78,12 +78,11 @@ class KimiToolsPort:
                 if chunk_finish_reason:
                     finish_reason = chunk_finish_reason
                 
-                # 处理思考内容 (Kimi可能不支持)
+                # 处理思考内容（始终累积，不因 content 出现而丢弃）
                 if hasattr(delta, "reasoning_content") and delta.reasoning_content:
-                    if not has_started_content:
-                        if callback:
-                            callback("thinking", delta.reasoning_content)
-                        thinking_parts.append(delta.reasoning_content)
+                    if callback:
+                        callback("thinking", delta.reasoning_content)
+                    thinking_parts.append(delta.reasoning_content)
                 
                 # 处理文本内容
                 if hasattr(delta, "content") and delta.content:

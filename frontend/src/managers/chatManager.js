@@ -56,6 +56,20 @@ export class ChatManager {
     async switchChat(chatId) {
         this.currentChatId = chatId;  // 自动持久化
         
+        // 若正在流式生成，先终止旧请求，避免旧对话内容串入新对话
+        if (this.isStreaming) {
+            if (this.abortController) {
+                this.abortController.abort();
+                this.abortController = null;
+            }
+            this.isStreaming = false;
+            if (this._stopTimeout) {
+                clearTimeout(this._stopTimeout);
+                this._stopTimeout = null;
+            }
+            this.updateStopButton(false);
+        }
+        
         // 清空并加载对话历史
         document.getElementById('messages').innerHTML = '';
         // 清空工具记录面板

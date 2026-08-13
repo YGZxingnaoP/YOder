@@ -26,6 +26,7 @@ class ChatConfigModel(BaseModel):
     temperature: Optional[float] = None
     thinking_level: Optional[str] = None
     agent_mode: Optional[str] = None
+    system_prompt: Optional[str] = None  # 对话级自定义系统提示词
 
 
 class ChatRequest(BaseModel):

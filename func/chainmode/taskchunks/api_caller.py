@@ -89,7 +89,8 @@ def get_extra_body(platform: str, thinking_level: str = "high") -> dict:
     if platform == "阿里":
         return {"enable_thinking": True}
     elif platform == "DeepSeek":
-        return {"thinking": {"type": "enabled"}, "reasoning_effort": thinking_level}
+        # DeepSeek 仅支持 thinking.type，不支持 reasoning_effort
+        return {"thinking": {"type": "enabled"}}
     elif platform == "智谱":
         return {"thinking": {"type": "enabled"}}
     return {}

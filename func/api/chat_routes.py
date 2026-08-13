@@ -167,6 +167,7 @@ async def chat(request: ChatRequest):
             temperature = cfg.get("temperature", 0.7)
             thinking_level = cfg.get("thinking_level", "high")
             agent_mode = request.agent_mode or ""
+            chat_system_prompt = ""  # 对话级自定义系统提示词
 
             # 1.5 检查对话级配置覆盖
             chat_config_path = os.path.join(BASE_DIR, "records", request.chat_id, "model.json")
@@ -186,6 +187,8 @@ async def chat(request: ChatRequest):
                         thinking_level = chat_config["thinking_level"]
                     if chat_config.get("agent_mode"):
                         agent_mode = chat_config["agent_mode"]
+                    if chat_config.get("system_prompt"):
+                        chat_system_prompt = chat_config["system_prompt"]
                 except Exception:
                     pass
 
@@ -196,6 +199,9 @@ async def chat(request: ChatRequest):
             if not api_key:
                 yield f"[错误] {platform} API Key未配置"
                 return
+
+            # 校验/修正 platform 与 model 的匹配关系（跨平台错配时自动纠正为默认模型）
+            model = ToolsPortFactory.resolve_model(platform, model)
 
             tools_port = ToolsPortFactory.create(platform=platform, api_key=api_key)
 
@@ -247,6 +253,12 @@ async def chat(request: ChatRequest):
                     "3. 探索项目结构时，先用glob搜索文件列表，再用read读取关键文件"
                 )
                 system_prompt_parts.append(tool_guidance)
+
+            # 对话级自定义系统提示词（追加在基础提示词之后）
+            if chat_system_prompt:
+                system_prompt_parts.append(
+                    f"\n[对话自定义指令]\n{chat_system_prompt}"
+                )
 
             system_msg = {"role": "system", "content": "\n".join(system_prompt_parts)}
 

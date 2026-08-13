@@ -38,6 +38,7 @@ class BashTool(BaseTool):
         "find", "where", "which",
         "grep", "findstr",
         "tree",
+        "sort", "uniq", "wc", "sed", "awk",
         
         # 文件操作
         "mkdir", "rmdir",
@@ -52,19 +53,34 @@ class BashTool(BaseTool):
         # Python相关
         "python", "python3", "py",
         "pip", "pip3",
+        "conda", "poetry", "uv", "pytest",
         
         # Node.js相关
-        "node", "npm", "npx", "yarn",
+        "node", "npm", "npx", "yarn", "pnpm", "bun",
+        "tsc", "eslint", "vite",
         
         # Git命令
         "git",
         
-        # 编译工具
+        # 编译/构建工具
         "gcc", "g++", "make", "cmake",
+        "go", "rustc", "cargo", "java", "javac", "dotnet",
+        
+        # 音视频处理
+        "ffmpeg", "ffprobe",
+        
+        # 图像处理
+        "magick", "convert",
+        
+        # 数据库客户端
+        "mysql", "psql", "sqlite3", "redis-cli",
+        
+        # 容器
+        "docker",
         
         # 其他
         "curl", "wget",
-        "tar", "gzip", "7z"
+        "tar", "gzip", "7z", "unzip", "rar", "xz"
     ]
     
     # 黑名单: 绝对禁止的命令(包含即拒绝)

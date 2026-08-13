@@ -18,9 +18,54 @@ PLATFORM_BASE_URLS = {
     "Kimi": "https://api.moonshot.cn/v1",
 }
 
+# 各平台默认模型
+PLATFORM_DEFAULT_MODELS = {
+    "阿里": "qwen-max",
+    "DeepSeek": "deepseek-chat",
+    "智谱": "glm-4-plus",
+    "Kimi": "moonshot-v1-128k",
+}
+
+# 各平台模型名的关键词（用于检测 model 是否与 platform 匹配）
+PLATFORM_MODEL_KEYWORDS = {
+    "阿里": ["qwen", "通义"],
+    "DeepSeek": ["deepseek"],
+    "智谱": ["glm", "chatglm"],
+    "Kimi": ["moonshot", "kimi"],
+}
+
 
 class ToolsPortFactory:
     """工具调用端口工厂类"""
+    
+    @staticmethod
+    def resolve_model(platform: str, model: Optional[str] = None) -> str:
+        """
+        校验/修正 model 与 platform 的匹配关系。
+        - model 为空 → 返回该平台默认模型
+        - model 明显属于其他平台（含其他平台关键词）→ 返回该平台默认模型
+        - 否则保持用户自定义的 model
+        """
+        default_model = PLATFORM_DEFAULT_MODELS.get(platform, "")
+        if not model or not model.strip():
+            return default_model
+        
+        model_lower = model.lower()
+        own_keywords = PLATFORM_MODEL_KEYWORDS.get(platform, [])
+        
+        # 若 model 命中本平台关键词，直接放行
+        if any(k in model_lower for k in own_keywords):
+            return model
+        
+        # 若 model 命中其他平台关键词，说明平台/model 错配，纠正为默认
+        for other_platform, keywords in PLATFORM_MODEL_KEYWORDS.items():
+            if other_platform == platform:
+                continue
+            if any(k in model_lower for k in keywords):
+                return default_model
+        
+        # 无任何已知关键词（可能是自定义/新模型名），保持原样
+        return model
     
     @staticmethod
     def create(

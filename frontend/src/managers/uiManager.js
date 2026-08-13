@@ -30,6 +30,19 @@ export class UIManager {
         });
     }
     
+    /**
+     * 仅当用户贴近底部时才自动滚动到底部。
+     * 避免流式生成时强制回底，导致用户无法向上翻阅历史。
+     */
+    scrollToBottomIfNear() {
+        const container = document.getElementById('messages-container');
+        if (!container) return;
+        const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+        if (distanceFromBottom < 40) {
+            container.scrollTop = container.scrollHeight;
+        }
+    }
+    
     renderMessage(content, role) {
         const messageDiv = document.createElement('div');
         messageDiv.className = `message ${role}`;
@@ -75,9 +88,8 @@ export class UIManager {
         
         messagesDiv.appendChild(messageDiv);
         
-        // 滚动到底部
-        const container = document.getElementById('messages-container');
-        container.scrollTop = container.scrollHeight;
+        // 滚动到底部（仅当用户贴近底部）
+        this.scrollToBottomIfNear();
         
         return messageDiv;
     }
@@ -143,8 +155,7 @@ export class UIManager {
         
         messagesDiv.appendChild(messageDiv);
         
-        const container = document.getElementById('messages-container');
-        container.scrollTop = container.scrollHeight;
+        this.scrollToBottomIfNear();
         
         return messageDiv;
     }
@@ -202,9 +213,8 @@ export class UIManager {
             pre.appendChild(copyBtn);
         });
         
-        // 滚动到底部
-        const container = document.getElementById('messages-container');
-        container.scrollTop = container.scrollHeight;
+        // 滚动到底部（仅当用户贴近底部）
+        this.scrollToBottomIfNear();
     }
     
     /**
@@ -251,9 +261,8 @@ export class UIManager {
             pre.appendChild(copyBtn);
         });
         
-        // 滚动到底部
-        const container = document.getElementById('messages-container');
-        container.scrollTop = container.scrollHeight;
+        // 滚动到底部（仅当用户贴近底部）
+        this.scrollToBottomIfNear();
     }
     
     showSettingsModal(type) {
@@ -424,6 +433,11 @@ export class UIManager {
                         启用工具调用
                     </label>
                 </div>
+                <div class="form-group">
+                    <label>自定义系统提示词</label>
+                    <textarea id="chat-system-prompt-input" rows="4" placeholder="为该对话设置自定义指令（会追加到基础提示词之后，可留空）"></textarea>
+                    <small>此设置绑定到当前对话，仅对该对话生效</small>
+                </div>
                 <hr style="border: none; border-top: 1px solid rgba(0,0,0,0.1); margin: 8px 0;">
                 <div class="form-group">
                     <label>
@@ -509,6 +523,9 @@ export class UIManager {
                     if (chatConfig.agent_mode) {
                         document.getElementById('chat-agent-mode').value = chatConfig.agent_mode;
                     }
+                    if (chatConfig.system_prompt) {
+                        document.getElementById('chat-system-prompt-input').value = chatConfig.system_prompt;
+                    }
                 }
             } catch (e) {
                 console.error('加载对话配置失败:', e);
@@ -539,18 +556,30 @@ export class UIManager {
                 this.configManager.set('memory_rounds', parseInt(document.getElementById('chat-memory-rounds-input').value) || 50, true);
                 this.configManager.set('tools_enabled', document.getElementById('chat-tools-enabled').checked, true);
                 
-                // 保存对话级配置
+                // 读取现有对话级配置，做 merge（避免覆盖丢失已有字段）
+                let existing = {};
+                try {
+                    existing = await this.configManager.loadChatConfig(chatId) || {};
+                } catch (e) {}
+                
+                const systemPrompt = document.getElementById('chat-system-prompt-input').value.trim();
+                
                 if (perConfigCheckbox.checked) {
-                    const chatConfig = {
-                        platform: document.getElementById('chat-platform-select').value,
-                        model: document.getElementById('chat-model-input').value,
-                        max_tokens: parseInt(document.getElementById('chat-max-tokens-input').value) || 65536,
-                        temperature: parseFloat(document.getElementById('chat-temperature-input').value) || 0.7,
-                        thinking_level: document.getElementById('chat-thinking-level').value,
-                        agent_mode: document.getElementById('chat-agent-mode').value,
-                    };
-                    await this.configManager.saveChatConfig(chatId, chatConfig);
+                    existing.platform = document.getElementById('chat-platform-select').value;
+                    existing.model = document.getElementById('chat-model-input').value;
+                    existing.max_tokens = parseInt(document.getElementById('chat-max-tokens-input').value) || 65536;
+                    existing.temperature = parseFloat(document.getElementById('chat-temperature-input').value) || 0.7;
+                    existing.thinking_level = document.getElementById('chat-thinking-level').value;
+                    existing.agent_mode = document.getElementById('chat-agent-mode').value;
                 }
+                // 系统提示词始终更新（空值则删除该字段）
+                if (systemPrompt) {
+                    existing.system_prompt = systemPrompt;
+                } else {
+                    delete existing.system_prompt;
+                }
+                
+                await this.configManager.saveChatConfig(chatId, existing);
                 
                 this.configManager.saveConfig();
                 saveBtn.textContent = '已保存 ✓';
