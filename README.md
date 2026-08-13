@@ -25,6 +25,12 @@ YOder 是一款**桌面版 AI 编程助手**，采用「Python FastAPI 后端 + 
 - 📁 **文件系统访问**：加载文件夹，AI 可直接读写项目代码；附件以卡片展示
 - 💬 **对话级系统提示词**：单对话绑定自定义指令，独立生效
 
+### 界面预览
+
+<p align="center">
+  <img src="screenshot.png" alt="YOder 界面截图" width="800" />
+</p>
+
 ## 🏗 项目架构
 
 ```
