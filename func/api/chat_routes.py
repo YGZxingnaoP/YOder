@@ -1,5 +1,5 @@
 """
-对话核心路由（/api/chat、/api/chat/stop）
+对话核心路由（/api/chat、/api/chat/stop、/api/chat/confirm）
 包含标准模式（GoalExecutor）和旧版思维链模式（chainmode）
 """
 import asyncio
@@ -13,11 +13,30 @@ from fastapi.responses import StreamingResponse
 
 from func.api import config
 from func.api.config import BASE_DIR, _stop_flags, get_config_dict
-from func.api.models import ChatRequest
+from func.api.models import (
+    ChatRequest, ToolConfirmRequest
+)
 from func.chatbot.tools_port_factory import ToolsPortFactory, PLATFORM_BASE_URLS
 from func.agent.goal_executor import GoalExecutor
+from func.tools import runtime as tool_runtime
+from func.tools.executor import ToolExecutor
 
 router = APIRouter()
+
+# 正在生成的对话（防止同一对话重复请求/并发写盘）
+_active_chats = set()
+
+
+def _atomic_write_chat(chat_file: str, messages: list) -> None:
+    """原子写 chat.json（tmp + os.replace），避免并发/中断写坏文件"""
+    try:
+        os.makedirs(os.path.dirname(chat_file), exist_ok=True)
+        tmp = chat_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(messages, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, chat_file)
+    except Exception:
+        pass
 
 
 # ──────────────────────────────────────────────
@@ -141,9 +160,28 @@ async def _run_legacy_chain(
 
 @router.post("/api/chat/stop")
 async def stop_chat(chat_id: str):
-    """停止指定对话的AI输出"""
+    """停止指定对话的AI输出（置标志 + 杀进程树 + 取消待确认）"""
     _stop_flags[chat_id] = True
+    tool_runtime.set_stop(chat_id)
+    tool_runtime.kill_processes(chat_id)
+    tool_runtime.cancel_confirm_by_chat(chat_id)
     return {"status": "success"}
+
+
+# ──────────────────────────────────────────────
+# /api/chat/confirm  (工具执行用户确认回传)
+# ──────────────────────────────────────────────
+
+@router.post("/api/chat/confirm")
+async def chat_confirm(body: ToolConfirmRequest):
+    """前端确认工具执行的回传"""
+    ok = tool_runtime.resolve_confirm(body.req_id, {
+        "action": body.action,
+        "timeout_seconds": body.timeout_seconds,
+        "reason": body.reason,
+        "remember": body.remember,
+    })
+    return {"status": "success" if ok else "not_found"}
 
 
 # ──────────────────────────────────────────────
@@ -156,7 +194,13 @@ async def chat(request: ChatRequest):
 
     async def generate():
         try:
-            # 清除停止标志
+            # 防止同一对话并发生成（并发写盘/状态串扰）
+            if request.chat_id in _active_chats:
+                yield "[错误] 该对话正在生成中，请等待完成或先停止"
+                return
+            _active_chats.add(request.chat_id)
+
+            # 清除停止标志（新一轮生成）
             _stop_flags.pop(request.chat_id, None)
 
             # 1. 加载全局配置
@@ -166,6 +210,7 @@ async def chat(request: ChatRequest):
             max_tokens = cfg.get("max_tokens", 65536)
             temperature = cfg.get("temperature", 0.7)
             thinking_level = cfg.get("thinking_level", "high")
+            memory_rounds = cfg.get("memory_rounds", 50)
             agent_mode = request.agent_mode or ""
             chat_system_prompt = ""  # 对话级自定义系统提示词
 
@@ -209,15 +254,22 @@ async def chat(request: ChatRequest):
             os_info = f"{_platform.system()} {_platform.release()} ({_platform.machine()})"
             loaded_folder = request.loaded_folder or ""
 
-            # 动态更新工具系统的工作目录
-            tool_reg = config.tool_registry
+            # 按请求克隆工具注册表：并发对话互不污染 project_root / allowed_folders
+            # 未加载文件夹时默认项目根 = BASE_DIR（不再整盘 D:\，避免 grep/glob 全盘扫描）
             if loaded_folder and os.path.isdir(loaded_folder):
-                tool_reg.update_project_root(os.path.abspath(loaded_folder))
+                project_root = os.path.abspath(loaded_folder)
             else:
-                tool_reg.update_project_root("D:\\")
+                project_root = BASE_DIR
+            tool_reg = config.tool_registry.spawn_for(
+                project_root, allowed_folders=[project_root]
+            ) if config.tool_registry else None
 
-            # 使用更新后的工作目录作为 project_root
-            project_root = tool_reg.project_root
+            if tool_reg is None:
+                yield "[错误] 工具系统未初始化"
+                return
+
+            # 与请求级注册表配套的本地执行器
+            tool_executor = ToolExecutor(tool_reg)
 
             system_prompt_parts = [
                 f"你是一个AI编程助手，运行在 {os_info} 系统上。",
@@ -262,11 +314,6 @@ async def chat(request: ChatRequest):
 
             system_msg = {"role": "system", "content": "\n".join(system_prompt_parts)}
 
-            # 2.6 设置工具允许访问的目录范围
-            # 始终允许访问整个 D:\ 盘，加载文件夹只是工作目录，不是访问限制
-            for tool in tool_reg.get_all().values():
-                tool.allowed_folders = ["D:\\"]
-
             # 3. 加载对话历史
             chat_file = os.path.join(BASE_DIR, "records", request.chat_id, "chat.json")
             if os.path.exists(chat_file):
@@ -274,6 +321,21 @@ async def chat(request: ChatRequest):
                     messages = json.load(f)
             else:
                 messages = []
+
+            # 3.5 清理损坏的空 assistant 消息，并裁剪历史，避免上下文无限膨胀导致 API 报错
+            messages = [
+                m for m in messages
+                if not (
+                    m.get("role") == "assistant"
+                    and not (m.get("content") or "").strip()
+                    and not m.get("tool_calls")
+                    and not (m.get("thinking") or "").strip()
+                )
+            ]
+            if isinstance(memory_rounds, int) and memory_rounds > 0:
+                user_indices = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+                if len(user_indices) > memory_rounds:
+                    messages = messages[user_indices[-memory_rounds]:]
 
             # 4. 构建给 AI 的用户消息（文本 + 文件内容）
             user_message_for_ai = request.message
@@ -303,26 +365,17 @@ async def chat(request: ChatRequest):
                 ]
             messages.append(user_msg_record)
 
-            # 5. 获取工具定义（过滤前端禁用的工具）
+            # 立即落盘用户消息：即使中途断连/刷新，本轮用户消息也不丢
+            _atomic_write_chat(chat_file, messages)
+
+            # 5. 获取工具定义（过滤前端禁用的工具，作用于请求级注册表）
             disabled = set(request.disabled_tools or [])
             if request.tools_enabled and disabled:
-                # 临时禁用前端指定的工具
-                original_states = {}
                 for name in disabled:
                     t = tool_reg.get(name)
                     if t:
-                        original_states[name] = t.enabled
                         t.enabled = False
-                tools = tool_reg.get_schemas()
-                # 恢复原始状态
-                for name, state in original_states.items():
-                    t = tool_reg.get(name)
-                    if t:
-                        t.enabled = state
-            elif request.tools_enabled:
-                tools = tool_reg.get_schemas()
-            else:
-                tools = []
+            tools = tool_reg.get_schemas() if (request.tools_enabled and tool_reg) else []
 
             # 停止检查回调
             def should_stop():
@@ -379,15 +432,16 @@ async def chat(request: ChatRequest):
 
                 # 保存对话历史（chainmode 的内容已 yield 给前端，这里保存简化记录）
                 messages.append({"role": "assistant", "content": "[旧版思维链模式输出，请查看聊天内容]"})
-                with open(chat_file, "w", encoding="utf-8") as f:
-                    json.dump(messages, f, ensure_ascii=False, indent=2)
+                _atomic_write_chat(chat_file, messages)
                 return
 
             # ── 标准模式：使用 GoalExecutor 进行多轮工具调用 ──
             executor = GoalExecutor(
                 tools_port=tools_port,
                 tool_registry=tool_reg,
-                tool_executor=config.tool_executor,
+                tool_executor=tool_executor,
+                chat_id=request.chat_id,
+                chat_file=chat_file,
             )
 
             # 临时注入文件内容到用户消息，使 AI 能看到附件内容
@@ -406,6 +460,7 @@ async def chat(request: ChatRequest):
                 thinking_level=thinking_level,
                 should_stop=should_stop,
                 chat_file=chat_file,
+                confirm_enabled=bool(request.tools_enabled),
             ):
                 yield item
 
@@ -415,17 +470,23 @@ async def chat(request: ChatRequest):
 
             # 7. 处理停止信号
             if executor.result.get("stopped"):
-                with open(chat_file, "w", encoding="utf-8") as f:
-                    json.dump(messages, f, ensure_ascii=False, indent=2)
+                _atomic_write_chat(chat_file, messages)
                 _stop_flags.pop(request.chat_id, None)
                 yield "\n\n*[输出已停止]*"
                 return
 
             # 8. 保存对话历史
-            with open(chat_file, "w", encoding="utf-8") as f:
-                json.dump(messages, f, ensure_ascii=False, indent=2)
+            _atomic_write_chat(chat_file, messages)
 
         except Exception as e:
             yield f"[错误] {str(e)}"
+        finally:
+            # 无论正常结束 / 用户停止 / 断连取消，统一清理
+            _active_chats.discard(request.chat_id)
+            _stop_flags.pop(request.chat_id, None)
+            tool_runtime.set_stop(request.chat_id)
+            tool_runtime.kill_processes(request.chat_id)
+            tool_runtime.cancel_confirm_by_chat(request.chat_id)
+            tool_runtime.clear_auto_approve(request.chat_id)
 
     return StreamingResponse(generate(), media_type="text/plain")

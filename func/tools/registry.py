@@ -169,3 +169,20 @@ class ToolRegistry:
         self.project_root = new_root
         for tool in self._tools.values():
             tool.project_root = new_root
+
+    def spawn_for(self, project_root: str, allowed_folders=None) -> "ToolRegistry":
+        """
+        克隆一份“按请求隔离”的注册表：
+        - 每个请求/对话独立持有工具实例，避免并发对话互相覆盖 project_root / allowed_folders
+        - 保留全局启停状态（tools.json）
+        """
+        new_reg = ToolRegistry(project_root=project_root)
+        folders = list(allowed_folders) if allowed_folders else [project_root]
+        for inst in self._tools.values():
+            cls = inst.__class__
+            new_reg.register(cls)  # 内部以 project_root 重建实例
+            ninst = new_reg._tools.get(inst.name)
+            if ninst is not None:
+                ninst.enabled = inst.enabled
+                ninst.allowed_folders = folders
+        return new_reg

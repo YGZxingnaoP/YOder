@@ -60,3 +60,12 @@ class RenameChatRequest(BaseModel):
 class SaveFilesRequest(BaseModel):
     path: str
     tree: Optional[List[Any]] = None
+
+
+class ToolConfirmRequest(BaseModel):
+    """工具执行用户确认回传"""
+    req_id: str
+    action: str = "allow"            # allow / reject / allow_long
+    timeout_seconds: Optional[int] = None
+    reason: str = ""
+    remember: str = ""               # tool / chat / ""（本次会话信任此工具）

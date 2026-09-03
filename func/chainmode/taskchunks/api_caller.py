@@ -5,6 +5,8 @@ api_caller.py - 共享的 API 调用工具
 from typing import Optional, Callable
 from openai import OpenAI
 
+from func.chatbot.kimi_params import is_kimi_fixed_params_model
+
 DEFAULT_MAX_TOKENS = 65536
 
 
@@ -50,14 +52,18 @@ def call_api(
     """
     full_text = ""
     try:
-        completion = client.chat.completions.create(
-            model=model,
-            messages=messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            stream=True,
-            extra_body=extra_body if extra_body else None,
-        )
+        params = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        # kimi-k 系列 temperature 固定不可改，传入其他值会报错
+        if not is_kimi_fixed_params_model(model):
+            params["temperature"] = temperature
+        if extra_body:
+            params["extra_body"] = extra_body
+        completion = client.chat.completions.create(**params)
     except Exception as e:
         # 检查是否为内容安全审查错误（400 错误）
         error_str = str(e).lower()

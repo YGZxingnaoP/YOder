@@ -4,6 +4,8 @@ import sys
 from openai import OpenAI
 from typing import Callable, Dict, Any
 
+from .kimi_params import is_kimi_fixed_params_model
+
 def _get_base_dir():
     """兼容 PyInstaller 打包环境，返回 exe 所在真实目录"""
     if getattr(sys, 'frozen', False):
@@ -37,13 +39,16 @@ def summarize_chat(messages: list, config: dict) -> str:
     if not key or not base_url:
         raise ValueError(f"{platform} API Key 未配置")
     client = OpenAI(api_key=key, base_url=base_url)
-    completion = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        max_tokens=max_tokens,
-        temperature=temperature,
-        stream=False
-    )
+    params = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    # kimi-k 系列 temperature 固定不可改，传入其他值会报错
+    if not is_kimi_fixed_params_model(model):
+        params["temperature"] = temperature
+    completion = client.chat.completions.create(**params)
     if completion.choices and completion.choices[0].message.content:
         return completion.choices[0].message.content
     return ""
@@ -102,14 +107,18 @@ class ChatClient:
             return
         try:
             extra_body = self._get_extra_body()
-            completion = client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                max_tokens=max_tokens or self.max_tokens,
-                temperature=temperature if temperature is not None else self.temperature,
-                extra_body=extra_body if extra_body else None,
-                stream=stream
-            )
+            params = {
+                "model": self.model,
+                "messages": messages,
+                "max_tokens": max_tokens or self.max_tokens,
+                "stream": stream,
+            }
+            # kimi-k 系列 temperature 固定不可改，传入其他值会报错
+            if not is_kimi_fixed_params_model(self.model):
+                params["temperature"] = temperature if temperature is not None else self.temperature
+            if extra_body:
+                params["extra_body"] = extra_body
+            completion = client.chat.completions.create(**params)
             has_started_content = False
             try:
                 for chunk in completion:
@@ -142,14 +151,18 @@ class ChatClient:
             return
         try:
             extra_body = self._get_extra_body_for(platform)
-            completion = client.chat.completions.create(
-                model=model,
-                messages=messages,
-                max_tokens=max_tokens or self.max_tokens,
-                temperature=temperature if temperature is not None else self.temperature,
-                extra_body=extra_body if extra_body else None,
-                stream=stream
-            )
+            params = {
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens or self.max_tokens,
+                "stream": stream,
+            }
+            # kimi-k 系列 temperature 固定不可改，传入其他值会报错
+            if not is_kimi_fixed_params_model(model):
+                params["temperature"] = temperature if temperature is not None else self.temperature
+            if extra_body:
+                params["extra_body"] = extra_body
+            completion = client.chat.completions.create(**params)
             has_started_content = False
             try:
                 for chunk in completion:

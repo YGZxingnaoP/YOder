@@ -37,8 +37,13 @@ class BaseTool(ABC):
         """检查绝对路径是否在允许范围内（项目根目录或额外允许的文件夹）"""
         import os
 
+        def _norm(p: str) -> str:
+            return os.path.normpath(os.path.abspath(p)) if p else p
+
         def _contains(container: str, path: str) -> bool:
-            """判断 container 是否包含 path（处理根目录末尾分隔符）"""
+            """判断 container 是否包含 path（处理根目录末尾分隔符/斜杠差异）"""
+            container = _norm(container)
+            path = _norm(path)
             # 精确匹配
             if path == container:
                 return True

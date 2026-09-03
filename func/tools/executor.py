@@ -58,12 +58,15 @@ class ToolExecutor:
             if progress_callback:
                 progress_callback(name, "completed")
             
-            # 构造tool message
+            # 构造tool message（截断过长结果，防止上下文无限膨胀导致 API 报错）
+            content = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+            if len(content) > 30000:
+                content = content[:30000] + "\n...[工具结果过长，已截断]"
             tool_messages.append({
                 "role": "tool",
                 "tool_call_id": tool_call_id,
                 "name": name,
-                "content": result
+                "content": content
             })
         
         return tool_messages

@@ -5,6 +5,8 @@ import json
 from openai import OpenAI
 from typing import Callable, Dict, Any, List
 
+from .kimi_params import is_kimi_fixed_params_model
+
 
 class KimiToolsPort:
     """Kimi模型Tool Calls专用接口"""
@@ -53,9 +55,11 @@ class KimiToolsPort:
                 "messages": messages,
                 "tools": tools if tools else None,
                 "max_tokens": max_tokens,
-                "temperature": temperature,
                 "stream": True
             }
+            # kimi-k 系列 temperature 固定不可改，传入其他值会报错，应省略
+            if not is_kimi_fixed_params_model(model):
+                params["temperature"] = temperature
             
             completion = self.client.chat.completions.create(**params)
             
