@@ -1,5 +1,22 @@
 # YOder 使用教程
 
+## 0. 环境与已验证版本
+
+本机实测（Windows 11，2026-12-01）：
+
+- **PowerShell 5.1.26100.9818（Desktop）**；未安装 `pwsh`（PowerShell 7+）。
+  程序会优先找 `pwsh.exe`，找不到就用 5.1，并在命令结果里标注实际版本。
+- **Python 3.11.9**（项目内 `env\python.exe`，PATH 中另一个 3.11.9）；无 `py` 启动器。
+- **Node.js 24.17.0 / npm 11.13.0**；Vite 5 要求 Node 18+。
+- Git 2.34.1、FFmpeg 8.0、Java 25.0.4 已安装。
+- gcc/g++/clang/cl/make/cmake/ninja/go/rustc/cargo/.NET SDK **未安装**；
+  白名单支持这些命令，但需要先自行安装工具链。
+- Edge 158.0.4370.45，`msedgedriver.exe` 已替换为同版本 158（Edge 自动更新后需重新替换）。
+
+> PowerShell 工具按 5.1 与 7+ 的公共语法编写；5.1 不支持 `&&`，7+ 才支持。
+> 系统提示词会注入实际版本；5.1 下 `&&`、`||`、`??`、`-Parallel` 等 7+ 语法会在执行前
+> 被拦截并提示改写，避免 AI 反复重试。
+
 ## 1. 启动
 
 - **打包版**：进入 `dist/`，双击 `start.bat` 或 `YOder.exe`。
@@ -76,12 +93,16 @@ AI 执行工具时，右侧「工具记录」会实时更新，点击卡片可�
 | 现象 | 处理 |
 |------|------|
 | `python` 弹出 Microsoft Store | 关闭“应用执行别名”里的 python.exe/py.exe，或改用 `env\python.exe` |
+| `py` 不是命令 | 本机未装 Python Launcher；直接用 `python` 或 `env\python.exe` |
 | `'xxx' 不是内部或外部命令` | `where xxx` 检查 PATH；用 `winget install <包名>` 安装 |
 | 中文输出乱码 | 工具已强制 UTF-8；旧程序可自行 `chcp 65001` |
 | PowerShell 报“禁止运行脚本” | 用内联命令，或管理员设置 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
+| PowerShell 报 `&&` 语法错误 | 当前是 5.1；改用 `;` 分隔，或安装 PowerShell 7+ |
 | `curl` 行为不像 curl | PowerShell 里 `curl` 是 Invoke-WebRequest 别名，改用 `curl.exe` |
 | 找不到 `cl.exe` | 在 “x64 Native Tools Command Prompt” 中运行，或先 `where cl` 检查 |
+| `dotnet build` 报 No .NET SDKs | 安装 .NET SDK（`dotnet --list-sdks` 确认），仅有 Runtime 不够 |
 | CMake 生成失败 | 生成器要与工具链匹配：MinGW 用 `-G "MinGW Makefiles"`，VS 用 `-G "Visual Studio 17 2022" -A x64` |
+| Selenium 报 driver 版本不匹配 | Edge 158 需要 `msedgedriver.exe` 158；在网页分析设置里检测并替换 |
 | 文件被占用 | 关闭占用进程后重试；需要管理员权限的操作 AI 无法自动提权 |
 
 ## 8. 数据位置

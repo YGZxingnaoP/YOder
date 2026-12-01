@@ -20,14 +20,15 @@ WIN11_GUIDE = """\
 3. 编码：工具已强制 UTF-8 输出（chcp 65001）。写文本文件优先用 write/edit 工具，
    不要用 echo xxx > file（会覆盖文件、且引号/换行容易出错）。Python 读写文件时
    显式指定 encoding="utf-8"。
-4. Python：可能是 Microsoft Store 的 App Execution Alias 占位。优先用
-   `py -3 --version` 或项目内 `env\\python.exe`；安装依赖用 `python -m pip install ...`。
-   虚拟环境激活后命令在 cmd 中为 `env\\Scripts\\activate.bat`，更稳妥的是直接调用
-   `env\\Scripts\\python.exe`。
-5. PowerShell：Windows 10/11 自带 5.1，不支持 `&&`（用 `;` 或分开执行），
-   `curl`/`wget` 是 Invoke-WebRequest 的别名——需要真正 curl 时写 `curl.exe`。
-   执行策略可能阻止 .ps1；内联 `-Command` 不受影响。npm 在 PowerShell 中可能被
-   npm.ps1 拦截，可改用 `npm.cmd`。
+4. Python：项目要求 3.10+，但当前机器不一定有 `py` 启动器，也不一定是 Store 版。
+   先 `python --version` / `where python` 确认；优先使用项目内 `env\\python.exe`，
+   安装依赖用 `python -m pip install ...`。虚拟环境在 cmd 中激活为
+   `env\\Scripts\\activate.bat`，更稳妥的是直接调用 `env\\Scripts\\python.exe`。
+5. PowerShell：优先使用已安装的 PowerShell 7+（pwsh）；没有则回退 Windows
+   自带的 5.1。5.1 不支持 `&&`（用 `;` 或分开执行），7+ 才支持。
+   `curl`/`wget` 在 5.1 中是 Invoke-WebRequest 的别名——需要真正 curl 时写
+   `curl.exe`。执行策略可能阻止 .ps1；内联 `-Command` 不受影响。npm 在
+   PowerShell 中可能被 npm.ps1 拦截，可改用 `npm.cmd`。
 6. 编译工具链：
    - MSVC cl 需要在 “x64 Native Tools Command Prompt” 环境（vcvars64.bat）里运行，
      否则报“找不到 cl.exe”；可先用 `where cl` / `where gcc` 检查。
@@ -76,6 +77,7 @@ def build_system_prompt(
     memory_context: str = "",
     platform_label: str = "",
     model: str = "",
+    ps_info: str = "",
 ) -> str:
     """构建标准模式的系统提示词。"""
     parts: List[str] = [
@@ -85,6 +87,14 @@ def build_system_prompt(
     ]
     if platform_label:
         parts.append(f"当前模型：{platform_label} / {model}")
+    if ps_info:
+        parts.append(
+            "\n[PowerShell 环境]\n"
+            f"当前机器实际使用：{ps_info}。\n"
+            "如果版本是 5.1（Desktop），不要使用 7+ 专属语法：&&、||、??、"
+            "三元运算符、ForEach-Object -Parallel、-AsHashtable、-AsByteStream、"
+            "$PSStyle、$IsWindows、Get-Error、Test-Json。需要顺序执行时用 ; 分隔。"
+        )
 
     if loaded_folder:
         parts.append(

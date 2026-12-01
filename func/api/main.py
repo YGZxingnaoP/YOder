@@ -63,11 +63,16 @@ app.include_router(wallpaper_router)
 @app.get("/api/health")
 async def health():
     """轻量健康检查（用于启动自检/排障）"""
+    import platform as _platform
     from func.chatbot.platforms import platform_names
+    from func.tools.builtin.powershell_tool import detect_powershell
     tools = config.tool_registry.get_all() if config.tool_registry else {}
     return {
         "status": "ok",
         "version": "2.1.0",
+        "python": _platform.python_version(),
+        "os": _platform.platform(),
+        "powershell": detect_powershell(),
         "platforms": platform_names(),
         "tools": sorted(tools.keys()),
     }

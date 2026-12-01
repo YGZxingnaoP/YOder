@@ -154,6 +154,24 @@ def test_risk_payload_highlights_delete():
     assert cmd["level"] == "warn"
 
 
+def test_powershell_51_guard(monkeypatch):
+    from func.tools.builtin import powershell_tool as ps
+
+    assert "&& 语句分隔符" in ps.unsupported_ps51(
+        "Get-ChildItem && Get-ChildItem"
+    )
+    assert "|| 语句分隔符" in ps.unsupported_ps51("Get-Item a || Get-Item b")
+    assert ps.unsupported_ps51('Write-Output "a && b || c"') == []
+
+    # 模拟本机只有 5.1：执行前应直接给出可执行的改写提示，而不是让模型撞解析错误
+    monkeypatch.setattr(ps, "_ps_version", lambda exe: "5.1.26100.9818 (Desktop)")
+    tool = PowerShellTool(project_root=PROJECT_ROOT)
+    result = tool.execute({"command": "Get-ChildItem && Get-ChildItem"})
+    assert "PowerShell 5.1" in result
+    assert "&&" in result
+    assert ";" in result
+
+
 def test_session_trust_is_command_scoped():
     chat = "test_scope_chat"
     tool_runtime.clear_auto_approve(chat)

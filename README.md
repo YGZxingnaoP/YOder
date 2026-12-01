@@ -105,6 +105,33 @@ http://localhost:8000
 
 > 前端开发模式（需 Node.js）：进入 `frontend/` 后执行 `npm install && npm run dev`。
 
+## 🧪 运行环境与已验证版本
+
+以下为本项目开发机（Windows 11，2026-12-01）实测环境。**白名单表示“允许执行”，
+不代表该工具已安装**；缺失的工具需要自行安装。
+
+| 组件 | 本机版本 | 说明 |
+|------|----------|------|
+| Windows | 10.0.26300.9974 | Windows 11 |
+| PowerShell | **5.1.26100.9818（Desktop）** | 本机未安装 `pwsh`，工具自动回退到 Windows PowerShell 5.1 |
+| PowerShell 7+ | 未安装 | 如安装 `pwsh.exe`，工具会优先使用；语法按 5.1/7+ 公共子集编写 |
+| Python | 3.11.9（`env\python.exe`，PATH 中也是 3.11.9） | 代码要求 3.10+；本机无 `py` 启动器 |
+| Node.js / npm | 24.17.0 / 11.13.0 | Vite 5 要求 Node 18+ |
+| Git | 2.34.1 | 白名单内 |
+| FFmpeg / ffprobe | 8.0 | 白名单内；编码输出前会确认 |
+| Java | 25.0.4 | `java -jar` 属于执行代码，会确认 |
+| 未安装 | gcc/g++/clang/cl/make/cmake/ninja/go/rustc/cargo/.NET SDK | 白名单支持这些命令，但需先安装对应工具链 |
+| Edge / WebDriver | Edge 158.0.4370.45 / 驱动 158.0.4370.45 | 当前匹配；Edge 自动更新后需重新替换驱动 |
+
+> PowerShell 版本判断逻辑：优先 `pwsh.exe`（7+），找不到则 `powershell.exe`（5.1）。
+> 命令输出会注明实际使用的版本，例如 `PowerShell: powershell.exe 5.1.26100.9818 (Desktop)`。
+> 系统提示词也会注入该版本；5.1 下工具会在执行前拦截 `&&`、`||`、`??`、`-Parallel`、
+> `-AsHashtable`、`$PSStyle` 等 7+ 语法，并给出 `;` 分隔等改写提示，避免 AI 反复撞解析错误。
+>
+> Edge 驱动下载：在「网页分析设置」点击“检测浏览器环境”，按提示下载匹配版本；
+> 或直接访问 `https://msedgedriver.microsoft.com/<Edge版本>/edgedriver_win64.zip`。
+> 将解压出的 `msedgedriver.exe` 放到项目根目录或 PATH。
+
 ## 🔑 首次使用配置
 
 1. 启动 YOder 后，点击底部工具栏的 **⚙ 全局设置**
@@ -240,7 +267,9 @@ fork bomb、删除引导项 / 卷影副本等不可逆操作。
 ## 🪟 Windows 11 专项优化
 
 - 执行前 `chcp 65001`，注入 `PYTHONUTF8 / PYTHONIOENCODING`，输出按 UTF-8 → GB18030 回退解码
-- 直接以参数数组调用 `cmd`，避免 shell 字符串拼接的引号/注入问题
+- 通过 `cmd /c` 执行完整命令字符串（保留命令内引号/管道语义），并对编码与输出做兼容处理
+- PowerShell 自动选择 7+（pwsh）或 5.1（powershell.exe），并在输出中标注实际版本；
+  5.1 的 `&&` 不支持、`curl` 别名等坑会给出提示
 - 退出码 9009 / “不是内部或外部命令”给出 PATH、App Execution Alias、`winget install` 提示
 - 文件被占用、权限不足、路径引号、PowerShell 执行策略、`curl` 别名等常见坑给出针对性提示
 - 超时后按进程树 `taskkill`，避免残留子进程

@@ -68,6 +68,11 @@ class AgentWorker:
     def _process_goal_driven(self, user_message: str,
                              messages: List[Dict[str, Any]]) -> Dict[str, Any]:
         msgs = list(messages) + [{"role": "user", "content": user_message}]
+        try:
+            from func.tools.builtin.powershell_tool import detect_powershell
+            ps_info = detect_powershell()
+        except Exception:
+            ps_info = ""
         system_msg = {
             "role": "system",
             "content": build_system_prompt(
@@ -76,6 +81,7 @@ class AgentWorker:
                 tools_enabled=True,
                 platform_label=get_label(self.platform),
                 model=self.model,
+                ps_info=ps_info,
             ),
         }
 

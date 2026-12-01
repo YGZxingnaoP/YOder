@@ -1,13 +1,13 @@
 """
 powershell 工具 - 执行 Windows PowerShell（5.1 / 7+）命令
 
-很多模型会把 PowerShell 语法（Get-ChildItem / Remove-Item / Select-String）
-直接丢给 cmd，导致“不是内部或外部命令”。本工具专门解决这个问题：
-  - 自动选择 pwsh.exe（PowerShell 7）→ 回退 powershell.exe（5.1）；
-  - -NoLogo -NoProfile -NonInteractive，避免用户 profile 干扰；
-  - 强制 UTF-8 输出并按 UTF-8/GB18030 回退解码；
-  - 只读 cmdlet 自动执行，其余按类别请求确认；
-  - 删除/磁盘/系统级命令展示风险明细，硬拦截抹盘类操作。
+版本策略：
+  - 优先使用 pwsh.exe（PowerShell 7+），未安装则回退 powershell.exe
+    （Windows 10/11 自带的 Windows PowerShell 5.1）。
+  - 已在本机 Windows PowerShell 5.1（Desktop，5.1.26100.9818）上验证：
+    -NoLogo / -NoProfile / -NonInteractive、[Text.UTF8Encoding]::new($false)、
+    Get-ChildItem / Select-String / Remove-Item / Get-CimInstance 等。
+  - 语法按 5.1 与 7+ 的公共子集编写；5.1 不支持 `&&`，需要用 `;` 或分开执行。
 """
 import os
 import re
@@ -93,6 +93,9 @@ _BLOCKED_PATTERNS = [
 # 语句分隔：; 换行 && ||（管道不拆，管道两侧都检查）
 _SEGMENT_RE = re.compile(r"(?:\r?\n|;|&&|\|\|)")
 
+# exe 路径 -> "5.1.26100.9818 (Desktop)" / "7.5.0 (Core)"
+_VERSION_CACHE: Dict[str, str] = {}
+
 
 def _find_exe() -> str:
     for name in ("pwsh.exe", "pwsh", "powershell.exe", "powershell"):
@@ -102,12 +105,70 @@ def _find_exe() -> str:
     return "powershell.exe"
 
 
+def _ps_version(exe: str) -> str:
+    """查询并缓存 PowerShell 版本（不影响命令输出）。"""
+    if exe in _VERSION_CACHE:
+        return _VERSION_CACHE[exe]
+    version = ""
+    try:
+        out = subprocess.check_output(
+            [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+             "$PSVersionTable.PSVersion.ToString() + '|' + $PSVersionTable.PSEdition"],
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        text = (out or b"").decode("utf-8", errors="replace").strip()
+        if "|" in text:
+            ver, edition = text.split("|", 1)
+            version = f"{ver.strip()} ({edition.strip()})"
+        else:
+            version = text
+    except Exception:
+        version = ""
+    _VERSION_CACHE[exe] = version
+    return version
+
+
+def detect_powershell() -> str:
+    """返回当前实际会使用的 PowerShell 描述（带版本），供提示词/健康检查使用。"""
+    exe = _find_exe()
+    ver = _ps_version(exe)
+    return f"{os.path.basename(exe)} {ver}".strip()
+
+
+_PS51_ONLY_PATTERNS = [
+    ("&&", "&& 语句分隔符"),
+    ("||", "|| 语句分隔符"),
+    ("??", "?? 空值合并运算符"),
+    ("-Parallel", "ForEach-Object -Parallel"),
+    ("-AsHashtable", "ConvertFrom-Json -AsHashtable"),
+    ("-AsByteStream", "-AsByteStream 参数"),
+    ("$PSStyle", "$PSStyle 自动变量"),
+    ("$IsWindows", "$IsWindows 自动变量"),
+    ("Get-Error", "Get-Error cmdlet"),
+    ("Test-Json", "Test-Json cmdlet"),
+]
+
+
+def _strip_quoted(command: str) -> str:
+    """去掉字符串字面量，避免把引号里的 && 误判为语法。"""
+    return re.sub(r'"[^"]*"|\'[^\']*\'', "", command or "")
+
+
+def unsupported_ps51(command: str) -> List[str]:
+    """返回命令中 PowerShell 5.1 不支持的 7+ 语法列表。"""
+    code = _strip_quoted(command)
+    return [desc for token, desc in _PS51_ONLY_PATTERNS if token in code]
+
+
 class PowerShellTool(BaseTool):
-    """Windows PowerShell 执行工具"""
+    """Windows PowerShell 执行工具（优先 7+，回退 5.1）"""
 
     name = "powershell"
     description = (
         "执行 Windows PowerShell 命令（Get-ChildItem / Select-String / Remove-Item 等）。"
+        "优先使用 PowerShell 7+（pwsh），未安装则使用 Windows 自带的 PowerShell 5.1；"
         "只读 cmdlet 自动执行；删除、写文件、系统修改、下载、执行脚本等会先请求用户确认并展示风险。"
         "不要用它执行 cmd 语法（dir /b、findstr 等请用 bash 工具）。"
     )
@@ -118,7 +179,7 @@ class PowerShellTool(BaseTool):
         "properties": {
             "command": {
                 "type": "string",
-                "description": "PowerShell 命令（Windows PowerShell 5.1 / PowerShell 7 兼容语法）"
+                "description": "PowerShell 命令（兼容 Windows PowerShell 5.1 与 PowerShell 7+）"
             },
             "working_dir": {
                 "type": "string",
@@ -238,10 +299,19 @@ class PowerShellTool(BaseTool):
         hints: List[str] = []
         if "无法将" in combined and "识别为" in combined:
             hints.append("cmdlet 不存在：确认模块已安装（Get-Module -ListAvailable），或检查拼写。")
+            if re.match(r"\s*(findstr|where|mklink|robocopy|xcopy|reg|sc|net|wmic)\b",
+                        command, re.I):
+                hints.append("这看起来是 cmd 命令，请改用 bash 工具（或写成 where.exe / reg.exe）。")
         if "禁止运行脚本" in combined or "execution policy" in low:
             hints.append(
                 "PowerShell 执行策略阻止了脚本。可改用 -Command 内联命令，"
                 "或由管理员执行 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned。"
+            )
+        if "&&" in command and ("not a valid statement separator" in low
+                                or "标记“&&”" in combined or "标记'&&'" in combined):
+            hints.append(
+                "当前很可能是 Windows PowerShell 5.1：不支持 &&，请改用 ; 分隔命令，"
+                "或安装 PowerShell 7+（程序会自动优先使用 pwsh）。"
             )
         if "拒绝访问" in combined or "access is denied" in low:
             hints.append("权限不足：可能需要管理员权限，或文件被占用。")
@@ -259,6 +329,20 @@ class PowerShellTool(BaseTool):
 
         if not command or not command.strip():
             return "错误: 命令不能为空"
+
+        # 本机只有 5.1 时，提前拦截 PowerShell 7+ 专属语法，避免 AI 反复撞解析错误
+        exe = _find_exe()
+        ps_ver = _ps_version(exe)
+        if ps_ver.startswith("5.1"):
+            bad = unsupported_ps51(command)
+            if bad:
+                return (
+                    "错误: 当前机器只有 Windows PowerShell 5.1（未安装 pwsh 7+），"
+                    f"不支持：{'、'.join(bad)}。\n"
+                    "请改用 5.1 兼容写法（用 ; 分隔语句、用 if/else 代替三元、"
+                    "用 -or 代替 ||）；若这是 cmd 语法请改用 bash 工具；"
+                    "或安装 PowerShell 7+ 后重试。"
+                )
 
         blocked = self._check_blocked(command)
         if blocked:
@@ -355,7 +439,8 @@ class PowerShellTool(BaseTool):
             except Exception:
                 rel = cwd
             result += f"工作目录: {rel}\n"
-            result += f"PowerShell: {os.path.basename(exe)}\n"
+            ps_ver = _ps_version(exe)
+            result += f"PowerShell: {os.path.basename(exe)}{(' ' + ps_ver) if ps_ver else ''}\n"
             result += f"退出码: {proc.returncode}\n"
             result += "=" * 60 + "\n"
             if stdout:

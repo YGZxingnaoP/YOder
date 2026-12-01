@@ -314,6 +314,12 @@ async def chat(request: ChatRequest):
 
             tool_executor = ToolExecutor(tool_reg)
 
+            try:
+                from func.tools.builtin.powershell_tool import detect_powershell
+                ps_info = detect_powershell()
+            except Exception:
+                ps_info = ""
+
             system_msg = {
                 "role": "system",
                 "content": build_system_prompt(
@@ -325,6 +331,7 @@ async def chat(request: ChatRequest):
                     memory_context=build_memory_context(request.chat_id),
                     platform_label=get_label(platform),
                     model=model,
+                    ps_info=ps_info,
                 ),
             }
 
