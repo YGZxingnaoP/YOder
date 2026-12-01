@@ -1,42 +1,66 @@
-# 编辑器与 IDE 配置
+# ── 编辑器 / IDE ─────────────────────────────
 .vs/
 .idea/
 *.swp
 *.swo
 *~
 
-# Python 虚拟环境
+# ── Python 环境 ──────────────────────────────
 env/
 venv/
 .venv/
-
-# 运行时数据与用户配置 (不提交到版本库)
-wallpaper/
-records/
-config/info.json
-*.log
-
-# Python 编译与缓存
+.pip_cache/
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
 *.egg-info/
 .eggs/
+.pyre/
+.pytype/
 
-# Node.js 构建产物
+# ── 测试 / 类型检查缓存 ──────────────────────
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# ── 运行时数据（不要提交）────────────────────
+config/info.json
+config/tools.json
+config/last_conv.json
+records/
+wallpapers/status.json
+wallpapers/wp_*.png
+
+# ── 日志 / 临时文件 ──────────────────────────
+*.log
+logs/
+.temp/
+temp/
+tmp/
+.cache/
+.vendor/
+runtime/
+*.tmp
+*.bak
+*.orig
+
+# ── Node.js / 前端构建 ──────────────────────
+node_modules/
 frontend/node_modules/
 frontend/dist/
+frontend/.vite/
+.vite/
 
-# 打包产物
+# ── 打包产物 ────────────────────────────────
 dist/
-.pip_cache/
+build/
 *.spec
 
-# 操作系统生成文件
+# ── 操作系统 / 工具生成 ─────────────────────
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# Edge WebDriver
 msedgedriver.exe

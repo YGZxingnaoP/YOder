@@ -2,6 +2,7 @@
  * YOder前端主入口
  */
 import 'highlight.js/styles/atom-one-dark.css';
+import './styles/confirm.css';
 import { WebGLBackground } from './webgl/background.js';
 import { ChatManager } from './managers/chatManager.js';
 import { UIManager } from './managers/uiManager.js';
@@ -28,6 +29,8 @@ class YOderApp {
         
         // 文件附件暂存
         this.pendingFiles = [];
+        // 当前加载的工作文件夹（由 files mixin 维护，先初始化避免 undefined）
+        this.loadedFolder = '';
         
         this.init();
     }
@@ -51,6 +54,12 @@ class YOderApp {
         
         // 5. 绑定事件
         this.bindEvents();
+
+        // 恢复旧版思维链按钮状态
+        if (this.configManager.get('legacy_chain')) {
+            this.buttonStates.set('legacy_chain', true);
+            document.getElementById('legacy-chain-btn')?.classList.add('active');
+        }
         
         // 6. 初始化侧边栏状态
         this.updateSidebarLayout();

@@ -14,6 +14,8 @@ export const messageMixin = {
         const list = document.getElementById('tool-records-list');
         if (list) list.innerHTML = '';
         this._renderedToolEls.clear();
+        const todoPanel = document.getElementById('todolist-panel');
+        if (todoPanel) todoPanel.style.display = 'none';
         this._justReset = true;
     },
 
@@ -90,7 +92,8 @@ export const messageMixin = {
             for (const f of msg.files) {
                 const sizeStr = f.size > 1024 ? `${(f.size/1024).toFixed(1)}KB` : `${f.size}B`;
                 const safeName = this.escapeHtml(f.name || '?');
-                html += `<div class="file-card" data-filename="${safeName}">
+                const attrName = this.escapeAttr(f.name || '?');
+                html += `<div class="file-card" data-filename="${attrName}">
                     <span class="file-card-icon">📎</span>
                     <span class="file-card-name">${safeName}</span>
                     <span class="file-card-size">${sizeStr}</span>
@@ -292,7 +295,8 @@ export const messageMixin = {
             for (const f of files) {
                 const sizeStr = f.size > 1024 ? `${(f.size/1024).toFixed(1)}KB` : `${f.size}B`;
                 const safeName = this.escapeHtml(f.name || '?');
-                html += `<div class="file-card" data-filename="${safeName}">
+                const attrName = this.escapeAttr(f.name || '?');
+                html += `<div class="file-card" data-filename="${attrName}">
                     <span class="file-card-icon">📎</span>
                     <span class="file-card-name">${safeName}</span>
                     <span class="file-card-size">${sizeStr}</span>

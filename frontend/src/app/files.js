@@ -11,30 +11,28 @@ export const filesMixin = {
         const pathInput = document.getElementById('file-path-input');
         const path = pathInput.value.trim();
         if (!path) return;
-        
-        // 记录加载的文件夹路径
-        this.loadedFolder = path;
-        
+
         const fileList = document.getElementById('file-list');
         fileList.innerHTML = '<div style="padding:10px;color:rgba(0,0,0,0.5)">加载中...</div>';
-        
+
         try {
             const response = await fetch(`/api/files?path=${encodeURIComponent(path)}`);
             if (!response.ok) {
-                const err = await response.json();
-                fileList.innerHTML = `<div style="padding:10px;color:#e55">${err.detail || '加载失败'}</div>`;
+                const err = await response.json().catch(() => ({}));
+                fileList.innerHTML = `<div style="padding:10px;color:#e55">${this.uiManager.escapeHtml(err.detail || '加载失败')}</div>`;
                 return;
             }
             const data = await response.json();
             fileList.innerHTML = '';
             fileList.appendChild(this.renderFileTree(data.tree));
-            
-            // 保存路径到 files.json（如果当前有对话且需要持久化）
+
+            // 成功后才切换当前工作目录，避免失败路径污染后续发送
+            this.loadedFolder = path;
             if (saveRecord && this.chatManager?.currentChatId) {
                 await this.saveFilesToRecord();
             }
         } catch (error) {
-            fileList.innerHTML = `<div style="padding:10px;color:#e55">加载失败: ${error.message}</div>`;
+            fileList.innerHTML = `<div style="padding:10px;color:#e55">加载失败: ${this.uiManager.escapeHtml(error.message)}</div>`;
         }
     },
     
@@ -118,48 +116,52 @@ export const filesMixin = {
     async loadSavedFiles(chatId) {
         const fileList = document.getElementById('file-list');
         const pathInput = document.getElementById('file-path-input');
-        
+
         try {
-            const response = await fetch(`/api/chats/${chatId}/files`);
+            const response = await fetch(`/api/chats/${encodeURIComponent(chatId)}/files`);
             if (!response.ok) return;
             const data = await response.json();
-            
+
             if (data.path) {
                 this.loadedFolder = data.path;
                 pathInput.value = data.path;
                 // 从 API 加载新鲜的文件树（不重复持久化，路径未变）
                 await this.refreshFolder(false);
             } else {
+                // 关键修复：切换对话时清除上一个对话遗留的工作目录
+                this.loadedFolder = '';
+                pathInput.value = '';
                 fileList.innerHTML = '';
             }
         } catch (e) {
             console.error('加载已保存文件列表失败:', e);
         }
     },
-    
+
     /**
      * 递归渲染文件树
      */
     renderFileTree(node) {
         const container = document.createElement('div');
-        
+        if (!node) return container;
+
         if (node.type === 'directory') {
             const item = document.createElement('div');
             item.className = 'file-tree-item directory';
-            item.innerHTML = `<span>📁</span><span>${node.name}</span>`;
-            
+            item.innerHTML = `<span>📁</span><span>${this.uiManager.escapeHtml(node.name || '')}</span>`;
+
             const childrenDiv = document.createElement('div');
             childrenDiv.className = 'file-tree-children';
             childrenDiv.style.display = 'none';
-            
+
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
                 childrenDiv.style.display = childrenDiv.style.display === 'none' ? 'block' : 'none';
                 item.querySelector('span').textContent = childrenDiv.style.display === 'none' ? '📁' : '📂';
             });
-            
+
             container.appendChild(item);
-            
+
             if (node.children) {
                 for (const child of node.children) {
                     childrenDiv.appendChild(this.renderFileTree(child));
@@ -169,25 +171,41 @@ export const filesMixin = {
         } else {
             const item = document.createElement('div');
             item.className = 'file-tree-item';
-            const ext = node.name.split('.').pop().toLowerCase();
-            const icon = ['js','ts','py','java','cpp','c','h','cs','go','rs'].includes(ext) ? '📝' 
+            const ext = String(node.name || '').split('.').pop().toLowerCase();
+            const icon = ['js','ts','py','java','cpp','c','h','cs','go','rs'].includes(ext) ? '📝'
                        : ['html','htm'].includes(ext) ? '🌐'
                        : ['css','scss','less'].includes(ext) ? '🎨'
                        : ['json','xml','yaml','yml','toml'].includes(ext) ? '⚙'
                        : ['md','txt','log'].includes(ext) ? '📝' : '📄';
-            item.innerHTML = `<span>${icon}</span><span>${node.name}</span>`;
-            item.title = node.path;
+            item.innerHTML = `<span>${icon}</span><span>${this.uiManager.escapeHtml(node.name || '')}</span>`;
+            if (node.path) item.title = node.path;
             container.appendChild(item);
         }
-        
+
         return container;
     },
-    
+
     /**
      * 添加文件到待发送列表
      */
     addPendingFiles(fileList) {
+        const binaryExts = ['png','jpg','jpeg','gif','webp','bmp','ico','pdf','zip','7z','rar',
+            'exe','dll','so','mp3','mp4','wav','avi','mkv','woff','woff2','ttf','xlsx','docx','pptx'];
         for (const file of fileList) {
+            const ext = String(file.name || '').split('.').pop().toLowerCase();
+            const isBinary = binaryExts.includes(ext);
+
+            if (isBinary || file.size > 2 * 1024 * 1024) {
+                // 二进制/超大文件不按文本读入，避免乱码与内存暴涨
+                this.pendingFiles.push({
+                    name: file.name,
+                    content: `[${isBinary ? '二进制' : '超大'}文件，未读取内容，仅记录文件名（${Math.round(file.size / 1024)}KB）]`,
+                    size: file.size,
+                });
+                this.renderPendingFiles();
+                continue;
+            }
+
             const reader = new FileReader();
             reader.onload = (e) => {
                 this.pendingFiles.push({
@@ -197,10 +215,11 @@ export const filesMixin = {
                 });
                 this.renderPendingFiles();
             };
+            reader.onerror = () => console.error('读取附件失败:', file.name);
             reader.readAsText(file);
         }
     },
-    
+
     /**
      * 渲染待发送文件列表
      */
@@ -215,14 +234,14 @@ export const filesMixin = {
         container.innerHTML = this.pendingFiles.map((f, i) => {
             const sizeStr = f.size > 1024 ? `${(f.size/1024).toFixed(1)}KB` : `${f.size}B`;
             return `<div class="file-chip">
-                <span>📎 ${f.name} (${sizeStr})</span>
+                <span>📎 ${this.uiManager.escapeHtml(f.name)} (${sizeStr})</span>
                 <span class="remove-file" data-index="${i}">✕</span>
             </div>`;
         }).join('');
-        
+
         container.querySelectorAll('.remove-file').forEach(btn => {
             btn.addEventListener('click', () => {
-                this.pendingFiles.splice(parseInt(btn.dataset.index), 1);
+                this.pendingFiles.splice(parseInt(btn.dataset.index, 10), 1);
                 this.renderPendingFiles();
             });
         });

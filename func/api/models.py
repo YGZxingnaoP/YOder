@@ -16,6 +16,10 @@ class ConfigModel(BaseModel):
     tools_enabled: bool = True
     agent_mode: str = ""
     api_keys: Dict[str, str] = {}
+    # Google 接口模式：native=Gemini 原生（推荐），openai=OpenAI 兼容端点
+    google_api_mode: str = "native"
+    # 可选：自定义 Gemini 原生 / OpenAI 兼容 base_url（留空用内置地址）
+    google_base_url: Optional[str] = None
 
 
 class ChatConfigModel(BaseModel):
@@ -65,7 +69,7 @@ class SaveFilesRequest(BaseModel):
 class ToolConfirmRequest(BaseModel):
     """工具执行用户确认回传"""
     req_id: str
-    action: str = "allow"            # allow / reject / allow_long
+    action: str = "allow"            # allow / reject / allow_long / answer
     timeout_seconds: Optional[int] = None
     reason: str = ""
-    remember: str = ""               # tool / chat / ""（本次会话信任此工具）
+    remember: str = ""               # command / tool / ""（本次会话内信任）

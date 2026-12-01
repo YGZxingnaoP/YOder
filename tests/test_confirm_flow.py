@@ -36,8 +36,8 @@ from func.tools.executor import ToolExecutor
 from func.tools.builtin import BashTool
 from func.agent.goal_executor import GoalExecutor
 
-NEED_CONFIRM_CMD = "env\\python.exe -V"      # basename=python.exe → 命中 NEED_CONFIRM
-PLAIN_CMD = "dir /b"                          # dir 不在 NEED_CONFIRM → 不弹
+NEED_CONFIRM_CMD = 'env\\python.exe -c "print(\'Python OK\')"'  # 执行代码 → 命中确认
+PLAIN_CMD = "dir /b"                          # dir 不在确认分类 → 不弹
 
 
 # ── 假 AI：返回脚本化结果（第1轮=工具调用, 之后=最终文本）────────────
@@ -287,3 +287,8 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\n已中断")
         sys.exit(130)
+
+
+def test_confirm_flow():
+    """pytest 入口：所有确认场景都应通过。"""
+    assert asyncio.run(main()) == 0

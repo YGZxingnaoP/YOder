@@ -1,0 +1,105 @@
+# YOder 使用教程
+
+## 1. 启动
+
+- **打包版**：进入 `dist/`，双击 `start.bat` 或 `YOder.exe`。
+- **源码版**：在项目根目录执行 `start_api.bat`，浏览器打开 <http://localhost:8000>。
+  前端开发：`cd frontend && npm install && npm run dev`。
+
+## 2. 配置模型
+
+点击底部 **⚙ 全局设置**：
+
+1. 选择平台：Google Gemini / 阿里通义 / DeepSeek / 智谱 GLM / Kimi。
+2. 填写对应 API Key（切换平台时只会高亮当前平台的输入框，其它 Key 会保留）。
+3. 选择或手填模型。Google 建议：
+   - `gemini-4-argon`：默认，速度与推理平衡
+   - `gemini-4-carbon`：更难的任务、更深推理
+   - `gemini-4-hydrogen`：更快、更省
+   - 简写 `gemini-4` 会自动变成 `gemini-4-argon`
+4. 设置 Max Tokens、Temperature、思考深度。
+5. Google 平台可选择 **接口模式**：
+   - 原生 Gemini API（推荐）：支持 Gemini 4 的 thinking、函数调用签名、长输出续写；
+   - OpenAI 兼容端点：兼容旧接入方式。
+6. 保存。
+
+> 如果保存后仍报 Key 无效：确认 Key 属于所选平台（Google Key 通常以 `AIza` 开头），
+> 且对应 API 已在 Google AI Studio 开通。
+
+## 3. 开始对话
+
+- 在输入框输入需求，Enter 发送，Shift+Enter 换行。
+- **⚙ 全局设置**：平台 / Key / 模型 / 参数。
+- **💬 对话设置**：记忆轮数、工具开关、对话级系统提示词、是否绑定独立模型。
+- **🔍 联网搜索设置** / **🌐 网页分析设置**：搜索与浏览器检测。
+- **🔧 工具箱**：按工具开关；关闭后 AI 看不到该工具。
+- **⛓ 旧版思维链**：四阶段长文/代码生成（使用 OpenAI 兼容协议）。
+
+## 4. 工具调用与权限
+
+AI 执行工具时，右侧「工具记录」会实时更新，点击卡片可查看参数与输出。
+
+当操作有副作用时，会弹出确认框：
+
+- 红色徽标 = 高风险（删除、系统修改、磁盘操作）
+- 黄色 = 需注意（下载、安装、执行代码、写文件）
+- 蓝色 = 一般操作
+- 命令中的 `del`、`rm`、`format`、`Remove-Item` 等会红色高亮；`/s`、`-Force` 等危险开关橙色高亮
+- 弹窗列出具体影响路径与操作说明
+- **默认焦点在“拒绝”上**，按 Esc 取消；需要允许时请手动点击按钮
+- “记住”默认不勾选；shell 工具只能记住完全相同的这一条命令
+
+危险操作被拒绝后，AI 会收到拒绝原因，并应改用更安全的方式，而不是反复请求。
+
+### 硬性拦截
+
+以下操作不会执行，也不提供确认：`format`、`mkfs`、`dd`、`fdisk`、磁盘 `clean`、
+删除系统盘根目录、fork bomb、删除引导项/卷影副本等。
+
+## 5. 文件与附件
+
+右侧「文件列表」输入文件夹路径 → 加载文件夹。加载成功后，AI 的 bash/powershell
+默认工作目录会切到该文件夹，文件工具也被限制在其中。
+
+附件按钮 📎 可一次选多个文件，发送后以卡片展示。二进制/超大文件只记录文件名，
+不会把乱码塞进上下文。
+
+## 6. TODOLIST 与记忆
+
+- 复杂任务会让 AI 先建任务列表，顶部面板实时显示进度；切换对话后仍保留。
+- 「记忆概括」面板：开启后点击“开始概括”，会把较早对话压缩成摘要；
+  之后的新消息会自动注入摘要作为上下文。
+- 单轮对话右上角的 ✕ 可删除该轮（含工具消息），记忆标记会同步调整。
+
+## 7. Windows 11 常见问题
+
+| 现象 | 处理 |
+|------|------|
+| `python` 弹出 Microsoft Store | 关闭“应用执行别名”里的 python.exe/py.exe，或改用 `env\python.exe` |
+| `'xxx' 不是内部或外部命令` | `where xxx` 检查 PATH；用 `winget install <包名>` 安装 |
+| 中文输出乱码 | 工具已强制 UTF-8；旧程序可自行 `chcp 65001` |
+| PowerShell 报“禁止运行脚本” | 用内联命令，或管理员设置 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` |
+| `curl` 行为不像 curl | PowerShell 里 `curl` 是 Invoke-WebRequest 别名，改用 `curl.exe` |
+| 找不到 `cl.exe` | 在 “x64 Native Tools Command Prompt” 中运行，或先 `where cl` 检查 |
+| CMake 生成失败 | 生成器要与工具链匹配：MinGW 用 `-G "MinGW Makefiles"`，VS 用 `-G "Visual Studio 17 2022" -A x64` |
+| 文件被占用 | 关闭占用进程后重试；需要管理员权限的操作 AI 无法自动提权 |
+
+## 8. 数据位置
+
+| 路径 | 内容 |
+|------|------|
+| `config/info.json` | 平台、模型、API Key、参数 |
+| `config/tools.json` | 工具开关 |
+| `records/<chat_id>/chat.json` | 对话历史（完整，不因上下文裁剪丢失） |
+| `records/<chat_id>/model.json` | 对话级模型/系统提示词 |
+| `records/<chat_id>/memory.json` | 记忆概括 |
+| `wallpapers/status.json` | 壁纸状态 |
+
+## 9. 排障
+
+- 页面打不开：确认后端已启动，访问 `http://localhost:8000/api/health`。
+- 模型报 401/403：Key 无效、无权限、余额不足或地区限制。
+- 模型报 400 且提到 `thought_signature`：通常是旧对话混入了其它平台的工具调用；
+  新开对话或重试（程序会自动补占位签名）。
+- 对话一直“生成中”：点击停止；确认弹窗超时（默认 10 分钟）会自动拒绝。
+- 前端改动不生效：`cd frontend && npm run build` 后刷新。

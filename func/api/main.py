@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from func.api.config import BASE_DIR, FRONTEND_DIR
+from func.api import config
 from func.api.startup import init_tools
 
 # ── 路由模块 ──────────────────────────────────
@@ -28,7 +29,7 @@ from func.api.browser_routes  import router as browser_router
 from func.api.wallpaper_routes import router as wallpaper_router
 
 # ── 创建 App ──────────────────────────────────
-app = FastAPI(title="YOder API", version="2.0.0")
+app = FastAPI(title="YOder API", version="2.1.0")
 
 # 静态文件 - 挂载前端构建产物
 if os.path.isdir(FRONTEND_DIR):
@@ -59,6 +60,19 @@ app.include_router(wallpaper_router)
 
 
 # ── 前端入口 ──────────────────────────────────
+@app.get("/api/health")
+async def health():
+    """轻量健康检查（用于启动自检/排障）"""
+    from func.chatbot.platforms import platform_names
+    tools = config.tool_registry.get_all() if config.tool_registry else {}
+    return {
+        "status": "ok",
+        "version": "2.1.0",
+        "platforms": platform_names(),
+        "tools": sorted(tools.keys()),
+    }
+
+
 @app.get("/")
 async def serve_frontend():
     """Serve frontend index.html"""

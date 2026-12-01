@@ -1,24 +1,21 @@
 /**
  * UIManager - 工具执行确认弹窗模块（mixins）
  *
- * 多对话并行确认模型（v2）：
+ * 多对话并行确认模型：
  *   - 确认请求按 chat_id 归属，登记在 _confirmQueue(Map<chatId, {req, resolve}>)。
- *   - 页面为单容器设计，同一时刻只展示“当前激活对话”，因此弹窗只在
- *     请求所属对话被查看时渲染：激活对话有待确认 → 立即弹出；
- *     后台对话的确认只登记不渲染，其生成流程在该处挂起等待（无超时），
- *     用户切回该对话时由 refreshConfirmForChat() 渲染。
- *   - closeToolConfirm(chatId, force) 只清理指定对话的登记/弹窗，绝不误伤其它对话。
- *   - 决策回传统一由 chatManager 完成（/api/chat/confirm -> req_id）。
+ *   - 同一时刻只展示“当前激活对话”的弹窗；后台对话只登记并点亮侧边栏白点，
+ *     切回该对话时由 refreshConfirmForChat() 渲染（生成流程在该处等待）。
+ *   - 危险命令的确认框会展示：风险类别、逐项影响、命令高亮、影响路径；
+ *     默认不勾选“记住”，shell 工具只能记住“完全相同的这一条命令”。
  */
 export const confirmMixin = {
     /**
      * 请求用户确认执行工具（按对话登记）。
      * @param {string} chatId 请求所属对话
-     * @param {{req_id, chat_id, tool, permission, args_preview, allow_long}} req
+     * @param {{req_id, chat_id, tool, permission, args_preview, risk, allow_long}} req
      * @returns {Promise<{action:'allow'|'allow_long'|'reject', remember?:string, reason?:string}|null>}
      */
     askToolConfirm(chatId, req) {
-        // 同 chat 理论不会并发两个确认（后端禁止同对话并行生成），防御性覆盖
         const prev = this._confirmQueue.get(chatId);
         if (prev) {
             this._confirmQueue.delete(chatId);
@@ -26,9 +23,7 @@ export const confirmMixin = {
         }
         const promise = new Promise((resolve) => {
             this._confirmQueue.set(chatId, { req, resolve });
-            // 侧边栏对应对话卡片点亮“待确认”白点
             this._refreshConfirmDots();
-            // 若该对话正被查看，立即弹出；否则仅登记，等切回该对话时再显示
             const active = window.app?.chatManager?.currentChatId;
             if (active === chatId) this._showConfirmOverlay(chatId, req);
         });
@@ -36,25 +31,24 @@ export const confirmMixin = {
     },
 
     /**
-     * 关闭指定对话的确认（可带 forceReject=true 用于停止/异常）。
+     * 关闭指定对话的确认（forceReject=true 用于停止/异常）。
      * 只处理 chatId 对应项；其它对话的登记/弹窗不受影响。
      */
     closeToolConfirm(chatId, forceReject = false) {
         const item = chatId ? this._confirmQueue.get(chatId) : null;
         if (item) {
             this._confirmQueue.delete(chatId);
-            if (forceReject) {
-                item.resolve({ action: 'reject', reason: '用户停止了生成' });
-            } else {
-                item.resolve(null);
-            }
+            // 任何“关闭”都按拒绝处理：确认框消失绝不能被解释为放行
+            item.resolve(forceReject
+                ? { action: 'reject', reason: '用户停止了生成' }
+                : { action: 'reject', reason: '确认框已关闭' });
         }
         if (this._confirmActiveChatId === chatId) this._hideConfirmOverlay();
         this._refreshConfirmDots();
-        // 防御：无 chatId 调用时兜底清理全部（旧调用方遗漏时不致残留）
+
         if (!chatId && this._confirmQueue.size > 0) {
-            for (const [cid, it] of this._confirmQueue) {
-                it.resolve(forceReject ? { action: 'reject', reason: '用户停止了生成' } : null);
+            for (const [, it] of this._confirmQueue) {
+                it.resolve({ action: 'reject', reason: forceReject ? '用户停止了生成' : '确认框已关闭' });
             }
             this._confirmQueue.clear();
             this._hideConfirmOverlay();
@@ -75,8 +69,7 @@ export const confirmMixin = {
     },
 
     /**
-     * 全量同步侧边栏对话卡片的“待确认”白点：
-     * _confirmQueue 中有登记的对话卡片点亮，已决策/取消的熄灭。
+     * 全量同步侧边栏对话卡片的“待确认”白点。
      */
     _refreshConfirmDots() {
         document.querySelectorAll('#chat-list .chat-item').forEach(el => {
@@ -111,56 +104,91 @@ export const confirmMixin = {
             this._confirmOverlay = null;
         }
         this._confirmActiveChatId = null;
+        if (this._confirmKeyHandler) {
+            document.removeEventListener('keydown', this._confirmKeyHandler, true);
+            this._confirmKeyHandler = null;
+        }
+    },
+
+    _renderRiskTokens(risk) {
+        const tokens = Array.isArray(risk?.tokens) ? risk.tokens : [];
+        if (!tokens.length) {
+            return `<pre class="risk-command-plain">${this.escapeHtml(risk?.preview || '')}</pre>`;
+        }
+        return `<pre class="risk-command">${tokens.map(t => {
+            const kind = String(t.kind || 'arg').replace(/[^a-z-]/g, '');
+            return `<span class="risk-token risk-token-${kind}">${this.escapeHtml(t.text || '')}</span>`;
+        }).join('')}</pre>`;
     },
 
     _showConfirmOverlay(chatId, req) {
-        // 先收起可能残留的旧 overlay（仅隐藏，不 resolve，队列保留）
         this._hideConfirmOverlay();
 
-        const overlay = document.createElement('div');
-        overlay.className = 'tool-modal-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;padding:20px;';
+        const risk = req.risk || {};
+        const level = ['danger', 'warn', 'info'].includes(risk.level) ? risk.level : 'warn';
+        const details = Array.isArray(risk.details) && risk.details.length
+            ? risk.details : ['该操作需要你的确认'];
+        const targets = Array.isArray(risk.targets) ? risk.targets.slice(0, 8) : [];
+        const isShell = ['bash', 'powershell'].includes(req.tool);
+        const levelText = { danger: '高风险', warn: '需注意', info: '一般' }[level];
+        const summary = risk.summary || risk.category_label || (req.permission === 'dangerous' ? '危险操作' : '需要确认');
+        const allowLabel = level === 'danger' ? '仍然允许' : '允许';
+        const chatTag = String(req.chat_id || chatId || '');
+        const previewForFallback = req.args_preview || '';
 
-        const badge = req.permission === 'dangerous' ? '危险操作' : '需要确认';
-        const showLong = !!req.allow_long;
-        const chatTag = (req.chat_id || chatId || '').toString();
-        const chatHint = chatTag ? `<span style="font-size:12px;color:#666;margin-left:8px;">对话 ${this.escapeHtml(chatTag.slice(-6))}</span>` : '';
+        const overlay = document.createElement('div');
+        overlay.className = 'tool-modal-overlay tool-confirm-overlay';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-label', '工具执行确认');
+
+        const targetsHtml = targets.length
+            ? `<div class="risk-targets"><span class="risk-targets-label">涉及路径</span>${targets.map(t =>
+                `<code>${this.escapeHtml(t)}</code>`).join('')}</div>`
+            : '';
 
         const html = `
-            <div style="max-width:640px;width:100%;background:#fff;border-radius:14px;box-shadow:0 16px 48px rgba(0,0,0,0.22);overflow:hidden;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;color:#222;">
-                <div style="padding:18px 20px 14px;border-bottom:1px solid #ececec;display:flex;align-items:center;gap:10px;">
-                    <span style="font-size:16px;">🔧</span>
-                    <span style="font-size:15px;font-weight:600;flex:1;">请求执行工具：${this.escapeHtml(req.tool || '')}</span>
-                    ${chatHint}
-                    <span style="font-size:12px;color:#888;background:#f2f2f2;border-radius:20px;padding:3px 10px;white-space:nowrap;">${badge}</span>
+            <div class="tool-confirm-box">
+                <div class="tool-confirm-header">
+                    <span class="tool-confirm-icon">🛡️</span>
+                    <div class="tool-confirm-heading">
+                        <div class="tool-confirm-title">请求执行工具：${this.escapeHtml(req.tool || '')}</div>
+                        <div class="tool-confirm-sub">${this.escapeHtml(summary)}${chatTag ? ` · 对话 ${this.escapeHtml(chatTag.slice(-6))}` : ''}</div>
+                    </div>
+                    <span class="risk-badge risk-badge-${level}">${levelText}</span>
                 </div>
-                <div style="padding:16px 20px;">
-                    <div style="font-size:12px;color:#666;margin-bottom:6px;">执行内容</div>
-                    <pre style="white-space:pre-wrap;word-break:break-all;background:#f6f6f6;border:1px solid #ececec;border-radius:8px;padding:12px;max-height:200px;overflow:auto;font-size:12px;line-height:1.6;color:#333;margin:0;">${this.escapeHtml(req.args_preview || '')}</pre>
-                </div>
-                <div style="padding:0 20px 16px;">
-                    <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#444;cursor:pointer;">
-                        <input type="checkbox" id="confirm-remember" checked /> 本对话内记住该选择，之后不再询问
+                <div class="tool-confirm-body">
+                    <div class="risk-section-label">将要执行的内容（危险关键字已高亮）</div>
+                    ${this._renderRiskTokens({ ...risk, preview: previewForFallback })}
+                    <ul class="risk-details">
+                        ${details.map(d => `<li>${this.escapeHtml(d)}</li>`).join('')}
+                    </ul>
+                    ${targetsHtml}
+                    <label class="confirm-option">
+                        <input type="checkbox" id="confirm-remember" />
+                        ${isShell
+                            ? '本对话内记住这条完全相同的命令（不会放行其他命令）'
+                            : '本对话内信任该工具（之后不再逐次询问）'}
                     </label>
-                    ${showLong ? `
-                    <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#444;cursor:pointer;margin-top:10px;">
-                        <input type="checkbox" id="confirm-longrun" /> 该命令可能运行较久，允许长时间运行（不受默认超时限制）
+                    ${req.allow_long ? `
+                    <label class="confirm-option">
+                        <input type="checkbox" id="confirm-longrun" />
+                        该命令可能运行较久，允许长时间运行（不受默认超时限制）
                     </label>
-                    <div style="font-size:12px;color:#999;margin-top:6px;line-height:1.6;">提示：下载 / 安装 / 编解码等长任务请勾选此项，避免中途被超时终止。</div>` : ''}
+                    <div class="confirm-hint">下载 / 安装 / 编解码等长任务可勾选此项，避免中途被超时终止。</div>` : ''}
                 </div>
-                <div style="padding:14px 20px;border-top:1px solid #ececec;display:flex;justify-content:flex-end;gap:10px;background:#fafafa;">
-                    <button data-act="reject" class="confirm-btn" style="border:1px solid #d9d9d9;background:#fff;color:#444;padding:8px 18px;border-radius:8px;font-size:14px;cursor:pointer;">拒绝</button>
-                    <button data-act="allow" class="confirm-btn" style="border:none;background:#333;color:#fff;padding:8px 18px;border-radius:8px;font-size:14px;cursor:pointer;">允许</button>
+                <div class="tool-confirm-actions">
+                    <span class="confirm-key-hint">Esc 取消 · Enter 触发当前按钮</span>
+                    <button data-act="reject" class="confirm-btn confirm-btn-reject">拒绝</button>
+                    <button data-act="allow" class="confirm-btn confirm-btn-allow confirm-btn-${level}">${allowLabel}</button>
                 </div>
             </div>`;
-        overlay.innerHTML = html;
 
+        overlay.innerHTML = html;
         this._confirmActiveChatId = chatId;
         this._confirmOverlay = overlay;
-        // 插入到 body 最末尾，确保不会被其他元素遮挡
         document.body.appendChild(overlay);
 
-        // 结束：仅当该 overlay 仍是对应 chat 的最新弹窗时才生效（防切走/被关闭后的竞态）
         const finish = (decision) => {
             if (this._confirmActiveChatId !== chatId) return;
             const item = this._confirmQueue.get(chatId);
@@ -171,22 +199,36 @@ export const confirmMixin = {
         };
 
         overlay.querySelectorAll('.confirm-btn').forEach(btn => {
-            btn.style.transition = 'filter .15s ease';
-            btn.addEventListener('mouseenter', () => { btn.style.filter = 'brightness(0.96)'; });
-            btn.addEventListener('mouseleave', () => { btn.style.filter = ''; });
             btn.addEventListener('click', () => {
-                const remember = overlay.querySelector('#confirm-remember')?.checked ? 'tool' : '';
+                const rememberChecked = !!overlay.querySelector('#confirm-remember')?.checked;
                 if (btn.dataset.act === 'reject') {
                     finish({ action: 'reject' });
                     return;
                 }
                 const longRun = !!overlay.querySelector('#confirm-longrun')?.checked;
-                finish({ action: longRun ? 'allow_long' : 'allow', remember });
+                finish({
+                    action: longRun ? 'allow_long' : 'allow',
+                    remember: rememberChecked ? (isShell ? 'command' : 'tool') : '',
+                });
             });
         });
 
         overlay.addEventListener('click', (e) => {
             if (e.target === overlay) finish({ action: 'reject', reason: '用户关闭了弹窗' });
         });
+
+        // Esc 拒绝；Enter 只触发当前聚焦的按钮（默认焦点在“拒绝”上，避免误放行）
+        this._confirmKeyHandler = (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                finish({ action: 'reject', reason: '用户按 Esc 取消' });
+            }
+        };
+        document.addEventListener('keydown', this._confirmKeyHandler, true);
+
+        // 始终默认聚焦“拒绝”，避免用户习惯性回车导致危险操作被放行
+        const focusTarget = overlay.querySelector('.confirm-btn-reject');
+        focusTarget?.focus();
     }
 };

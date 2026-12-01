@@ -348,3 +348,24 @@ def save_summary(folder_name: str, summary_text: str):
 
     mem_cfg["summaries"] = summaries
     save_memory_config(folder_name, mem_cfg)
+
+
+def build_memory_context(folder_name: str) -> str:
+    """把已生成的概括拼成可注入系统提示词的上下文。
+
+    只在用户启用记忆概括且已有概括时返回，避免无谓占用 token。
+    """
+    if not folder_name:
+        return ""
+    cfg = load_memory_config(folder_name)
+    if not cfg.get("enabled", False):
+        return ""
+    summaries = cfg.get("summaries") or []
+    if not summaries:
+        return ""
+    blocks = []
+    for s in summaries:
+        content = (s.get("content") or "").strip()
+        if content:
+            blocks.append(content)
+    return "\n\n---\n\n".join(blocks)

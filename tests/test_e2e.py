@@ -78,7 +78,7 @@ def test_complete_system():
         tool_executor=executor
     )
     
-    assert goal_executor.max_iterations == 20
+    assert goal_executor.MAX_ITERATIONS >= 100
     print("  GoalExecutor初始化: 通过")
     
     # 5. 测试AgentWorker

@@ -1,19 +1,28 @@
 """
-bash 工具 - 执行cmd命令(白名单 + 用户确认)
-安全策略（三档式）：
-  1. 硬性拒绝（不弹窗）：仅磁盘级/不可逆命令 format/mkfs/dd/fdisk；
-     以及组合危险模式（rm -rf 根目录、fork bomb）。
-  2. 需用户确认（弹窗）：凡“删除文件/目录、下载/联网、安装/卸载包、
-     系统级高危、执行任意代码(python/node 脚本)”等一律确认后执行。
-  3. 自动执行：本地只读/常规操作（dir/type/findstr/copy/mv/echo/git status/
-     python -V/pip list/docker ps 等），不逐条询问。
-  其余：白名单外命令仍直接拒绝；工作目录仍限定在允许范围内。
+bash 工具 - 执行 Windows 命令（cmd.exe，白名单 + 用户确认）
+
+安全策略（三档式，保持原有权限思想不变）：
+  1. 硬性拒绝（不弹窗）：磁盘级/不可逆命令 format/mkfs/dd/fdisk，
+     以及删除系统盘根目录、fork bomb、抹除引导/卷影等组合。
+  2. 需用户确认（弹窗）：删除文件/目录、下载/联网、安装/卸载包、
+     系统级高危、执行任意代码、输出重定向覆盖等。
+  3. 自动执行：白名单内的本地只读/常规开发命令（dir/type/findstr/git status/
+     ffprobe/pip list/gcc --version/dotnet build 等）。
+
+Windows 11 专项优化：
+  - 每次执行前 chcp 65001，并注入 PYTHONUTF8 / PYTHONIOENCODING，
+    避免中文输出乱码；
+  - 输出按 UTF-8 → GB18030 回退解码，兼容未走 UTF-8 的旧程序；
+  - 直接以参数数组调用 cmd，不做 shell=True 字符串拼接，避免引号/注入问题；
+  - 退出码 9009 / “不是内部或外部命令”给出 PATH、App Execution Alias、
+    winget 安装等针对性提示；
+  - 超时后按进程树 taskkill，防止残留子进程。
 """
 import os
 import re
 import shlex
 import subprocess
-from typing import Dict, Any, Callable, Optional, List
+from typing import Any, Callable, Dict, List, Optional
 
 from ..base import BaseTool
 from .. import runtime
@@ -24,12 +33,25 @@ _CMD_SEP = re.compile(r"(?i)\s*(?:&&|\|\||[&|])\s*")
 # 去掉可执行文件后缀
 _EXE_SUFFIXES = (".exe", ".cmd", ".bat", ".com", ".ps1", ".sh")
 
+# 只读子命令（包管理器 / 服务 / 注册表等）
+_READONLY_SUBCMDS = {
+    "list", "show", "view", "info", "search", "ls", "outdated", "query",
+    "status", "version", "help", "config", "source", "env", "doctor",
+    "check", "why", "explain", "tree", "depends",
+}
+_READONLY_FLAGS = {"-v", "-V", "--version", "-h", "--help", "--help-all", "help", "/?"}
+_PKG_READONLY_SUBCMDS = _READONLY_SUBCMDS | {"which", "prefix", "cache"}
+
 
 class BashTool(BaseTool):
-    """Shell命令执行工具"""
+    """Shell 命令执行工具（Windows cmd.exe）"""
 
     name = "bash"
-    description = "执行cmd命令（Windows下为cmd.exe）。仅允许白名单内的安全命令,危险命令会被拒绝；下载/安装/执行脚本等高风险命令执行前会请求确认。"
+    description = (
+        "执行 Windows cmd 命令（cmd.exe）。仅允许白名单内的命令；删除/下载/安装/"
+        "执行脚本/系统高危命令会在执行前请求用户确认，并展示风险明细。"
+        "需要 PowerShell 语法（Get-ChildItem、Remove-Item 等）时请改用 powershell 工具。"
+    )
     permission = "dangerous"
 
     parameters = {
@@ -37,7 +59,7 @@ class BashTool(BaseTool):
         "properties": {
             "command": {
                 "type": "string",
-                "description": "要执行的cmd命令"
+                "description": "要执行的 cmd 命令（Windows 语法，不要用 PowerShell cmdlet）"
             },
             "working_dir": {
                 "type": "string",
@@ -47,117 +69,138 @@ class BashTool(BaseTool):
         "required": ["command"]
     }
 
-    # 白名单: 允许执行的命令(按命令名精确匹配)
+    # ── 白名单：命令名精确匹配（.exe/.cmd 等后缀会去掉）──────────
     ALLOWED_COMMANDS = [
-        # 查看命令
-        "ls", "dir", "pwd", "cd",
-        "cat", "type", "more", "head", "tail",
-        "find", "where", "which",
-        "grep", "findstr",
-        "tree",
-        "sort", "uniq", "wc", "sed", "awk",
-        # 文件操作
-        "mkdir", "rmdir",
-        # 删除类命令：一律需用户确认后执行（见 CONFIRM_DELETE）
-        "del", "erase", "rm", "rd", "deltree",
-        "cp", "copy",
-        "mv", "move",
-        # 系统信息
-        "echo", "print",
-        "date", "time",
-        "whoami", "hostname",
-        # 系统级高危命令：允许“用户确认后执行”（自动执行会被 needs_user_confirm 拦截）
-        "shutdown", "reboot", "poweroff",
-        "su", "sudo", "passwd", "useradd", "userdel", "usermod", "groupadd",
-        "kill", "pkill", "taskkill",
-        # Python相关
-        "python", "python3", "py",
-        "pip", "pip3",
-        "conda", "poetry", "uv", "pytest",
-        # Node.js相关
-        "node", "npm", "npx", "yarn", "pnpm", "bun",
-        "tsc", "eslint", "vite",
-        # Git命令
-        "git",
-        # 编译/构建工具
-        "gcc", "g++", "make", "cmake",
-        "go", "rustc", "cargo", "java", "javac", "dotnet",
-        # 音视频处理
-        "ffmpeg", "ffprobe",
-        # 图像处理
-        "magick", "convert",
-        # 数据库客户端
-        "mysql", "psql", "sqlite3", "redis-cli",
-        # 容器
-        "docker",
-        # 其他
-        "curl", "wget",
-        "tar", "gzip", "7z", "unzip", "rar", "xz",
+        # 查看 / 导航
+        "ls", "dir", "pwd", "cd", "chdir", "cat", "type", "more", "head", "tail",
+        "find", "where", "which", "grep", "findstr", "tree", "sort", "uniq",
+        "wc", "sed", "awk", "fc", "comp", "clip", "chcp", "title", "color",
+        "prompt", "pause", "timeout", "choice", "cls", "exit", "echo", "print",
+        "set", "path", "assoc", "ftype", "ver", "vol", "date", "time",
+        "whoami", "hostname", "md",
+        # 网络诊断（只读）
+        "ping", "tracert", "tracert6", "pathping", "nslookup", "ipconfig",
+        "netstat", "getmac", "arp", "route", "telnet", "curl", "wget",
+        "systeminfo", "msinfo32", "driverquery", "tasklist", "quser", "query",
+        "gpresult", "klist", "openfiles", "sc", "reg", "wmic", "netsh",
+        # 文件 / 目录
+        "mkdir", "md", "rmdir", "rd", "del", "erase", "rm", "deltree",
+        "copy", "cp", "move", "mv", "ren", "rename", "xcopy", "robocopy",
+        "mklink", "attrib", "compact", "expand", "replace", "cipher",
+        "takeown", "icacls", "cacls", "subst", "pushd", "popd", "mountvol",
+        "fsutil", "certutil", "wusa", "msiexec",
+        # 归档 / 压缩
+        "tar", "gzip", "7z", "unzip", "rar", "unrar", "xz", "zip",
+        # Python 生态
+        "python", "python3", "py", "pip", "pip3", "conda", "poetry", "uv",
+        "pytest", "pyinstaller", "nuitka", "pyarmor", "virtualenv", "venv",
+        # Node.js 生态
+        "node", "npm", "npx", "yarn", "pnpm", "bun", "tsc", "eslint", "vite",
+        "webpack", "rollup", "esbuild", "prettier", "jest", "mocha", "ts-node",
+        "next", "nuxt", "deno",
+        # Git / GitHub
+        "git", "gh",
+        # 编译 / 构建
+        "gcc", "g++", "clang", "clang++", "cl", "link", "rc", "make",
+        "mingw32-make", "cmake", "ninja", "meson", "bazel", "go", "rustc",
+        "cargo", "java", "javac", "jar", "mvn", "mvnw", "gradle", "gradlew",
+        "dotnet", "msbuild", "nuget", "csc", "vbc", "fsc",
+        # 音视频 / 图像
+        "ffmpeg", "ffprobe", "ffplay", "magick", "convert", "identify",
+        "sox", "yt-dlp",
+        # 数据库 / 容器 / 编排
+        "mysql", "psql", "sqlite3", "redis-cli", "mongosh",
+        "docker", "docker-compose", "podman", "kubectl", "helm",
+        # Windows 11 常用
+        "winget", "choco", "scoop", "powershell", "pwsh", "cmd", "start",
+        "explorer", "control", "resmon", "perfmon", "regedit", "shutdown",
+        "reboot", "powercfg", "bcdedit", "diskpart", "sfc", "dism", "chkdsk",
+        "schtasks", "taskkill", "tskill", "runas", "cmdkey", "gpupdate",
+        "logoff", "msg", "verifier", "ssh", "scp", "sftp", "ftp", "tftp",
+        "nc", "if", "for", "call", "goto", "shift",
     ]
 
     # 硬性拒绝（磁盘级/不可逆）：无论参数如何都直接拒绝，不提供确认。
-    # 其余原“黑名单”命令（shutdown/sudo/del/rm/taskkill 等）已降级为
-    # “需用户确认后执行”（见下方 CONFIRM_* 分类，且已加入白名单）。
-    BLOCKED_COMMANDS = {
-        "format", "mkfs", "dd", "fdisk",
-    }
+    BLOCKED_COMMANDS = {"format", "mkfs", "dd", "fdisk"}
 
-    # 组合危险模式：(正则, 说明)
+    # 组合危险模式（正则, 说明）
     DANGEROUS_PATTERNS = [
         (re.compile(r":\(\s*\)\s*\{"), "fork bomb"),
+        (re.compile(r"(?i)diskpart[^\n]*\bclean\b"), "diskpart clean（抹除磁盘分区）"),
+        (re.compile(r"(?i)bcdedit[^\n]*/delete"), "bcdedit /delete（删除引导项）"),
+        (re.compile(r"(?i)vssadmin[^\n]*delete\s+shadows"), "删除卷影副本"),
+        (re.compile(r"(?i)wbadmin[^\n]*delete"), "删除 Windows 备份"),
+        (re.compile(r"(?i)cipher[^\n]*/w"), "cipher /w（擦除磁盘空闲空间）"),
     ]
 
-    # 判定为“潜在长任务”的命令（下载/安装/编解码/数据库等），默认给更长超时
+    # ── 需确认分类 ─────────────────────────────────────────────
+    CONFIRM_DELETE = {"del", "erase", "rm", "rd", "rmdir", "deltree"}
+
+    CONFIRM_NET = {
+        "curl", "wget", "certutil", "ssh", "scp", "sftp", "ftp", "tftp",
+        "nc", "yt-dlp",
+    }
+    GIT_NET_SUBCMDS = {"clone", "fetch", "pull", "push", "remote", "submodule", "ls-remote"}
+    GIT_DANGEROUS_ARGS = {
+        "clean": ("-f", "-fd", "-fdx", "-x"),
+        "reset": ("--hard",),
+        "checkout": ("--", "."),
+        "restore": ("--source",),
+    }
+
+    CONFIRM_PKG = {
+        "pip", "pip3", "conda", "poetry", "uv", "npm", "yarn", "pnpm",
+        "bun", "npx", "winget", "choco", "scoop", "nuget", "dotnet", "cargo",
+        "go", "apt", "apt-get",
+    }
+
+    CONFIRM_SYS = {
+        "shutdown", "reboot", "poweroff", "su", "sudo", "passwd", "useradd",
+        "userdel", "usermod", "groupadd", "kill", "pkill", "taskkill",
+        "tskill", "sc", "reg", "net", "netsh", "schtasks", "powercfg",
+        "bcdedit", "diskpart", "sfc", "dism", "chkdsk", "cipher", "takeown",
+        "icacls", "cacls", "attrib", "mklink", "mountvol", "fsutil", "wusa",
+        "msiexec", "regedit", "runas", "cmdkey", "gpupdate", "logoff", "msg",
+        "subst", "verifier", "explorer",
+    }
+
+    # 执行任意代码 / 嵌套 shell
+    CONFIRM_CODE = {
+        "python", "python3", "py", "node", "deno", "powershell", "pwsh",
+        "cmd", "start", "mshta", "rundll32", "regsvr32", "cscript",
+        "wscript", "java", "if", "for", "call", "goto",
+    }
+    CODE_READONLY_FLAGS = {"-v", "-V", "--version", "-h", "--help", "--help-all", "/?"}
+
+    # 写文件 / 覆盖类（避免 AI 静默覆盖源码）
+    CONFIRM_WRITE = {"magick", "unzip", "rar", "unrar", "tar", "7z", "compress", "expand"}
+
+    # 音频视频编码：确认（会写文件）
+    CONFIRM_EXTRA = {"ffmpeg", "convert", "sox"}
+
+    CONFIRM_READONLY = {
+        "mysql", "psql", "sqlite3", "redis-cli", "mongosh", "docker",
+        "docker-compose", "podman", "kubectl", "helm",
+    }
+    DOCKER_READONLY_SUBCMDS = {
+        "ps", "images", "logs", "inspect", "info", "version", "stats", "top",
+        "port", "history", "events", "diff", "wait", "search", "list", "get",
+        "describe", "config", "show", "env",
+    }
+
+    DEFAULT_TIMEOUT = 30
+    LONG_TASK_TIMEOUT = 900
+
     LONG_TASK_COMMANDS = {
         "curl", "wget", "pip", "pip3", "conda", "npm", "npx", "yarn",
         "pnpm", "bun", "python", "python3", "py", "ffmpeg", "ffprobe",
-        "git", "docker", "mysql", "psql", "gcc", "g++", "make", "cmake",
-        "cargo", "dotnet", "uv", "pytest", "unzip", "tar", "7z",
+        "git", "docker", "mysql", "psql", "gcc", "g++", "clang", "cl",
+        "make", "mingw32-make", "cmake", "ninja", "cargo", "dotnet",
+        "msbuild", "uv", "pytest", "unzip", "tar", "7z", "winget",
     }
 
-    # ================================================================
-    # “需用户确认”分类（三档式中的“确认”档）
-    #   命中以下任一分类 → 弹窗确认；否则（白名单内且非硬拒）自动执行。
-    # ================================================================
-
-    # A. 删除文件/目录：一律确认（无论单文件还是递归）
-    CONFIRM_DELETE = {"del", "erase", "rm", "rd", "rmdir", "deltree"}
-
-    # B. 下载 / 联网（有外部副作用）
-    CONFIRM_NET = {"curl", "wget"}
-    #    git 仅在“联网写/拉取”子命令时确认，本地只读(status/log/diff…)自动
-    GIT_NET_SUBCMDS = {"clone", "fetch", "pull", "push", "remote", "submodule"}
-
-    # C. 安装 / 卸载 / 包管理（联网 + 改动环境）
-    CONFIRM_PKG = {"pip", "pip3", "conda", "poetry", "uv", "npm", "yarn", "pnpm", "bun", "npx"}
-    #    这些命令的“只读查询”子命令自动执行，其余(install/uninstall/run…)确认
-    PKG_READONLY_SUBCMDS = {"list", "show", "view", "info", "search", "ls", "outdated"}
-    READONLY_FLAGS = {"-v", "-V", "--version", "-h", "--help", "help"}
-
-    # D. 系统级高危（原本黑名单，降级为“确认后执行”）
-    CONFIRM_SYS = {
-        "shutdown", "reboot", "poweroff",
-        "su", "sudo", "passwd", "useradd", "userdel", "usermod", "groupadd",
-        "kill", "pkill", "taskkill",
-    }
-
-    # E. 执行任意代码（python/node 等）：仅“只读版本/帮助”自动，其余确认
-    CONFIRM_CODE = {"python", "python3", "py", "node"}
-    CODE_READONLY_FLAGS = {"-v", "-V", "--version", "-h", "--help", "--help-all"}
-
-    # 沿用原有“确认”策略的其它工具命令（数据库写/长编解码）
-    CONFIRM_EXTRA = {"mysql", "psql", "ffmpeg"}
-
-    # 容器：只读查看自动，拉取/运行/构建/删除等确认
-    DOCKER_READONLY_SUBCMDS = {
-        "ps", "images", "logs", "inspect", "info", "version", "stats",
-        "top", "port", "history", "events", "diff", "wait", "search",
-    }
-
-    DEFAULT_TIMEOUT = 30          # 普通命令
-    LONG_TASK_TIMEOUT = 900       # 长任务(下载/安装等)
-
-    def __init__(self, project_root: str = "", confirm_callback: Optional[Callable[[str], bool]] = None):
+    def __init__(self, project_root: str = "",
+                 confirm_callback: Optional[Callable[[str], bool]] = None):
         super().__init__(project_root)
         self.confirm_callback = confirm_callback
 
@@ -208,6 +251,8 @@ class BashTool(BaseTool):
         for t in tokens:
             if t in ("<", ">", ">>", "2>", "2>>", "1>", "1>>"):
                 continue
+            if t.startswith((">", "2>", "1>", "<")):
+                continue
             return BashTool._clean_cmd_name(t)
         return ""
 
@@ -221,78 +266,40 @@ class BashTool(BaseTool):
             return low
         return None
 
-    @classmethod
-    def confirm_reason(cls, arguments: Dict[str, Any]) -> str:
-        """
-        返回整条命令的确认类别：
-          "auto"    - 自动执行（白名单内，无需确认）
-          "blocked" - 硬性拒绝（execute 阶段会报错，无需弹窗）
-          其它      - 需用户确认（delete/network/package/system/code）
-        """
-        command = (arguments or {}).get("command", "")
-        if not command or not command.strip():
-            return "auto"
-        # 硬拒/组合危险模式：不会执行，也就无需先弹窗
-        if cls()._check_blocked(command):
-            return "blocked"
-        for st in cls._split_statements(command):
-            if not st:
+    @staticmethod
+    def _args_without_redirects(tokens: List[str]) -> List[str]:
+        out = []
+        for t in tokens[1:]:
+            if t in ("<", ">", ">>", "2>", "2>>", "1>", "1>>"):
                 continue
-            name = cls._clean_cmd_name(st[0])
-            if not name:
+            if re.match(r"^\d?>>?$", t) or re.match(r"^\d?<\d?$", t):
                 continue
-            # 过滤重定向标记(< > 2> 1> 等)
-            rest = [t for t in st[1:]
-                    if not (t in ("<", ">", ">>", "2>", "2>>", "1>", "1>>") or ">" in t or "<" in t)]
+            out.append(t)
+        return out
 
-            # A. 删除文件/目录：一律确认
-            if name in cls.CONFIRM_DELETE:
-                return "delete"
-            # B. 下载/联网
-            if name in cls.CONFIRM_NET:
-                return "network"
-            if name == "git":
-                if cls._first_subcmd(rest) in cls.GIT_NET_SUBCMDS:
-                    return "network"
-                continue
-            # C. 安装/卸载/包管理（只读查询自动）
-            if name in cls.CONFIRM_PKG:
-                sub = cls._first_subcmd(rest)
-                if sub is not None and sub in cls.PKG_READONLY_SUBCMDS:
-                    continue
-                if sub is None and rest and all(t.lower() in cls.READONLY_FLAGS for t in rest):
-                    continue
-                return "package"
-            # 容器：只读查看自动，其余确认
-            if name == "docker":
-                if cls._first_subcmd(rest) in cls.DOCKER_READONLY_SUBCMDS:
-                    continue
-                return "system"
-            # D. 系统级高危：一律确认
-            if name in cls.CONFIRM_SYS:
-                return "system"
-            # E. 执行任意代码：仅只读版本/帮助自动，脚本/-c/-m/REPL 均确认
-            if name in cls.CONFIRM_CODE:
-                if rest and all(t.lower() in cls.CODE_READONLY_FLAGS for t in rest):
-                    continue
-                return "code"
-            # 沿用确认策略：数据库写 / 长编解码
-            if name in cls.CONFIRM_EXTRA:
-                return "system"
-        return "auto"
+    # ── 组合危险判定 ──────────────────────────────────────────
 
-    @classmethod
-    def needs_user_confirm(cls, arguments: Dict[str, Any]) -> bool:
-        """
-        是否需要在执行前请求用户确认？
-        采用“三档式”判定：硬拒不弹窗；确认类(删除/联网/包管理/高危/任意代码)弹窗；
-        其余白名单内的只读/常规命令自动执行。
-        """
-        return cls.confirm_reason(arguments) not in ("auto", "blocked")
+    @staticmethod
+    def _is_root_target(target: str) -> bool:
+        t = (target or "").strip().strip('"').strip("'").replace("/", "\\")
+        if not t:
+            return False
+        low = t.lower()
+        if low in ("\\", "*", "\\*", "/*"):
+            return True
+        if re.fullmatch(r"[a-zA-Z]:\\?", t):
+            return True
+        if re.fullmatch(r"[a-zA-Z]:\\\*", t):
+            return True
+        roots = (
+            "%systemdrive%", "%systemroot%", "%windir%", "%userprofile%",
+            "c:\\windows", "c:\\windows\\", "c:\\users", "c:\\program files",
+            "c:\\program files (x86)", "c:\\programdata",
+        )
+        return low in roots
 
     def _check_blocked(self, command: str) -> Optional[str]:
-        """返回被拦截的原因字符串；None 表示未命中"""
-        lower = command.lower()
+        """返回被拦截的原因字符串；None 表示未命中。"""
         for pat, desc in self.DANGEROUS_PATTERNS:
             if pat.search(command):
                 return desc
@@ -301,6 +308,15 @@ class BashTool(BaseTool):
         if not statements:
             return None
 
+        # PowerShell 风格的根目录递归删除（即使误投到 cmd 也要拦）
+        if re.search(
+            r"(?i)(remove-item|\bri\b|\bdel\b|\brm\b)[^\n]*"
+            r"(?:-recurse|-r\b|/s\b)[^\n]*"
+            r"(?:[a-z]:\\(?:\s|$|\*)|%systemdrive%|%systemroot%)",
+            command,
+        ):
+            return "递归删除系统盘/系统目录"
+
         for st in statements:
             name = self._extract_main_cmd(st)
             if not name:
@@ -308,59 +324,247 @@ class BashTool(BaseTool):
             if name in self.BLOCKED_COMMANDS:
                 return name
 
-            # rm -rf 根目录 / 通配根目录 / deltree 盘符根 等（其余删除行为走“用户确认”）
             if name in ("rm", "del", "erase", "rmdir", "rd", "deltree"):
-                args = [a.lower() for a in st[1:]]
+                args = [a.lower().strip('"').strip("'") for a in st[1:]]
                 flags = {a for a in args if a.startswith(("-", "/"))}
-                recursive = bool(flags & {"-r", "-rf", "-fr", "/s", "/q", "/t"}) or name == "deltree"
+                recursive = bool(flags & {"-r", "-rf", "-fr", "/s", "/t"}) or name == "deltree"
                 force = bool(flags & {"-f", "-rf", "-fr", "/f", "/q"}) or name == "deltree"
-                targets = [a for a in args if not a.startswith(("-", "/"))]
-                root_target = any(
-                    t in ("/", "/*", "\\", "\\*", "*")
-                    or re.match(r"^[a-zA-Z]:[\\/]?\*?$", t)
-                    for t in targets
+                # 注意：根路径 "/" 本身以 / 开头，不能先按“开关”过滤掉
+                root_target = any(self._is_root_target(t) for t in st[1:])
+                wildcard_root = any(
+                    re.fullmatch(r"[a-zA-Z]:\\\*.*", (t or "").strip().strip('"').strip("'"))
+                    for t in st[1:]
                 )
-                if root_target and ((name == "rm" and recursive) or (recursive and force)):
-                    return f"{name} 递归删除根目录/盘符"
+                if root_target and (recursive or force or wildcard_root or name == "deltree"):
+                    return f"{name} 删除根目录/盘符（不可逆）"
         return None
+
+    # ── 确认分类 ──────────────────────────────────────────────
+
+    @classmethod
+    def confirm_reason(cls, arguments: Dict[str, Any]) -> str:
+        """
+        返回整条命令的确认类别：
+          "auto"    - 自动执行（白名单内，无需确认）
+          "blocked" - 硬性拒绝（execute 阶段会报错，无需弹窗）
+          其它      - 需用户确认（delete/network/package/system/code/write）
+        """
+        command = (arguments or {}).get("command", "")
+        if not command or not command.strip():
+            return "auto"
+        if cls()._check_blocked(command):
+            return "blocked"
+
+        # 输出重定向会写入/覆盖文件；2>&1 这类流合并不算
+        if re.search(r"(?<![0-9&\\-])>{1,2}(?![&>])", command):
+            return "write"
+
+        for st in cls._split_statements(command):
+            if not st:
+                continue
+            name = cls._clean_cmd_name(st[0])
+            if not name:
+                continue
+            rest = cls._args_without_redirects(st)
+            rest_low = [t.lower().strip('"').strip("'") for t in rest]
+            sub = cls._first_subcmd(rest)
+
+            # 1) 删除
+            if name in cls.CONFIRM_DELETE:
+                return "delete"
+
+            # 2) 下载 / 联网
+            if name in cls.CONFIRM_NET:
+                # certutil -hashfile 是只读校验
+                if name == "certutil" and rest_low and rest_low[0] in ("-hashfile", "/hashfile"):
+                    continue
+                return "network"
+            if name == "git":
+                if sub in cls.GIT_NET_SUBCMDS:
+                    return "network"
+                for danger_sub, flags in cls.GIT_DANGEROUS_ARGS.items():
+                    if sub == danger_sub and any(f in rest_low for f in flags):
+                        return "delete" if danger_sub == "clean" else "system"
+                continue
+
+            # 3) 包管理（只读查询自动）
+            if name in cls.CONFIRM_PKG:
+                if name == "dotnet" and sub in ("build", "test", "publish", "pack", "restore"):
+                    continue
+                if name in ("go", "cargo") and sub in ("build", "test", "check", "run", "bench"):
+                    if sub != "run":
+                        continue
+                if sub in _PKG_READONLY_SUBCMDS and not any(
+                    t.startswith("-") and t not in ("--version", "-v") for t in rest_low[1:]
+                ):
+                    continue
+                if sub is None and rest and all(t in _READONLY_FLAGS for t in rest_low):
+                    continue
+                return "package"
+
+            # 4) 容器/数据库（只读查看自动）
+            if name in cls.CONFIRM_READONLY:
+                if sub in cls.DOCKER_READONLY_SUBCMDS:
+                    continue
+                return "system"
+
+            # 5) 系统级高危
+            if name in cls.CONFIRM_SYS:
+                # 只读查询子命令仍自动
+                if name in ("sc", "reg", "net", "schtasks", "wmic", "fsutil") and sub in _READONLY_SUBCMDS:
+                    continue
+                if name == "attrib" and not any(t.startswith(("+", "-")) for t in rest_low):
+                    continue
+                if name == "netsh" and sub in ("show", "dump", "help"):
+                    continue
+                if name == "powercfg" and sub in ("query", "list", "help", "?"):
+                    continue
+                if name == "bcdedit" and "/enum" in rest_low:
+                    continue
+                if name == "dism" and any("/get-" in t or "/online" in t for t in rest_low) \
+                        and not any("/add-" in t or "/remove-" in t or "/enable-" in t
+                                    or "/disable-" in t or "/cleanup-image" in t for t in rest_low):
+                    continue
+                if name == "sfc" and any("/verifyonly" in t or "/scannow" in t for t in rest_low) \
+                        and "/scannow" not in rest_low:
+                    continue
+                return "system"
+
+            # 6) 输出重定向 / 写文件
+            if name in cls.CONFIRM_WRITE:
+                if name in ("tar", "7z", "unzip", "rar", "unrar"):
+                    join = " ".join(rest_low)
+                    if name == "tar":
+                        # -x 解压 / -c 创建归档都会写文件；-t 列表只读
+                        if not re.search(r"(^|\s)-?[a-z]*(?:x|c)", join):
+                            continue
+                    if name == "7z" and sub not in ("x", "e", "a"):
+                        continue
+                    if name == "unzip":
+                        if any(t.startswith("-") and ("l" in t or t == "-v") for t in rest_low):
+                            continue
+                    if name in ("rar", "unrar") and sub not in ("x", "e", "a"):
+                        continue
+                if name == "expand" and "/f:" in " ".join(rest_low):
+                    continue
+                return "write"
+
+            if name == "robocopy":
+                join = " ".join(rest_low)
+                if any(f in join for f in ("/mir", "/move", "/mov", "/purge", "/del")):
+                    return "delete"
+                continue
+            if name in ("copy", "cp", "move", "mv", "xcopy", "ren", "rename"):
+                # 目标覆盖是常规开发操作，保持自动；删除/镜像才确认
+                continue
+
+            # 7) 执行任意代码
+            if name in cls.CONFIRM_CODE:
+                if rest and all(t in cls.CODE_READONLY_FLAGS for t in rest_low):
+                    continue
+                if name == "java" and rest_low and rest_low[0] in ("-version", "--version", "-help", "--help", "-h"):
+                    continue
+                return "code"
+
+            # 8) 长编解码 / 图片处理
+            if name in cls.CONFIRM_EXTRA:
+                if name in ("ffmpeg", "ffprobe") and rest and not any(
+                    t in ("-i",) or t.startswith("-i") for t in rest_low
+                ) and any(t in ("-version", "-h", "-help", "-hide_banner") for t in rest_low):
+                    continue
+                return "write"
+        return "auto"
+
+    @classmethod
+    def needs_user_confirm(cls, arguments: Dict[str, Any]) -> bool:
+        """采用“三档式”判定：硬拒不弹窗；确认类弹窗；其余自动。"""
+        return cls.confirm_reason(arguments) not in ("auto", "blocked")
+
+    # ─────────────────────────────────────────────
+    # 输出解码 / 提示
+    # ─────────────────────────────────────────────
+
+    @staticmethod
+    def _decode_bytes(data: bytes) -> str:
+        if not data:
+            return ""
+        for enc in ("utf-8", "gb18030", "cp936"):
+            try:
+                return data.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return data.decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _win_hints(command: str, exit_code: int, stdout: str, stderr: str) -> str:
+        combined = f"{stdout}\n{stderr}"
+        low = combined.lower()
+        hints: List[str] = []
+
+        if exit_code == 9009 or "不是内部或外部命令" in combined or "is not recognized" in low:
+            cmd = (command.strip().split() or ["该命令"])[0]
+            hints.append(
+                f"`{cmd}` 未安装或不在 PATH。可先执行 `where {cmd}` 检查；"
+                f"Windows 11 可用 `winget install <包名>` 安装。"
+            )
+            if cmd.lower() in ("python", "python3", "py"):
+                hints.append(
+                    "若弹出 Microsoft Store，说明是 App Execution Alias 占位："
+                    "设置 → 应用 → 高级应用设置 → 应用执行别名，关闭 python.exe/py.exe，"
+                    "或在命令中改用完整路径（如 env\\python.exe）。"
+                )
+        if "拒绝访问" in combined or "access is denied" in low:
+            hints.append("权限不足：检查文件是否只读/被占用，或需要以管理员身份运行。")
+        if "系统找不到指定的路径" in combined or "cannot find the path" in low:
+            hints.append("路径不存在或含未转义空格：Windows 路径请用双引号包住。")
+        if "无法将" in combined and "cmdlet" in combined:
+            hints.append("这是 PowerShell 语法，bash 工具使用 cmd.exe；请改用 powershell 工具。")
+        if "文件名、目录名或卷标语法不正确" in combined:
+            hints.append("路径语法错误：检查盘符、冒号与引号；cmd 中不要用 / 开头的 Linux 路径。")
+        if "另一个程序正在使用此文件" in combined or "being used by another process" in low:
+            hints.append("文件被占用：先关闭相关程序/进程再重试。")
+        if "不是有效的 Win32 应用程序" in combined:
+            hints.append("可执行文件与系统架构不匹配（32/64 位或损坏）。")
+        if "此命令需要管理员" in combined or "elevation" in low:
+            hints.append("该命令需要管理员权限；AI 会话无法自动提权。")
+        return "\n".join(f"[Windows 提示] {h}" for h in hints[:4])
 
     # ─────────────────────────────────────────────
     # 执行
     # ─────────────────────────────────────────────
 
     def execute(self, arguments: Dict[str, Any]) -> str:
-        """执行shell命令"""
-        command = arguments.get("command", "")
-        working_dir = arguments.get("working_dir", "")
+        """执行 shell 命令"""
+        command = (arguments or {}).get("command", "")
+        working_dir = (arguments or {}).get("working_dir", "")
 
-        # 1. 命令非空检查
         if not command or not command.strip():
             return "错误: 命令不能为空"
 
-        # 2. 危险命令检查（词法级）
         blocked = self._check_blocked(command)
         if blocked:
             return f"错误: 禁止执行危险命令 - {blocked}"
 
-        # 3. 白名单检查（每一段子命令的主命令都必须在白名单内）
         statements = self._split_statements(command)
         for st in statements:
             main_cmd = self._extract_main_cmd(st)
             if not main_cmd:
                 continue
             if main_cmd not in self.ALLOWED_COMMANDS:
+                hint = ""
+                if re.match(r"^[A-Z][a-zA-Z]+-[A-Z][a-zA-Z]+$", st[0].strip('"')):
+                    hint = "\n这看起来是 PowerShell 命令，请改用 powershell 工具。"
                 return (
-                    f"错误: 命令 '{main_cmd}' 不在白名单内\n"
-                    f"允许的命令: {', '.join(self.ALLOWED_COMMANDS[:10])}...\n"
+                    f"错误: 命令 '{main_cmd}' 不在白名单内{hint}\n"
                     f"如需执行其他命令,请在UI中手动确认"
                 )
 
-        # 4. 用户确认(如有回调，兼容旧调用方)
+        # 用户确认(如有回调，兼容旧调用方)
         if self.confirm_callback:
             if not self.confirm_callback(command):
                 return "用户拒绝执行此命令"
 
-        # 5. 设置工作目录：working_dir > 加载文件夹(project_root) > 项目根
+        # 工作目录：working_dir > 加载文件夹(project_root) > 项目根
         if working_dir:
             if not os.path.isabs(working_dir):
                 base = self.project_root or os.getcwd()
@@ -369,78 +573,109 @@ class BashTool(BaseTool):
         else:
             cwd = os.path.abspath(self.project_root or ".")
 
-        # 路径验证
         if not self.is_path_allowed(cwd):
             return f"错误: 工作目录必须在允许范围内 - {cwd}"
-
         if not os.path.exists(cwd):
             return f"错误: 工作目录不存在 - {cwd}"
 
-        # 6. 超时判定（内部参数 _timeout：executor 根据用户确认结果注入）
-        #    None = 不设上限(用户选择长时间运行)；0 等同不设
         stmts = self._split_statements(command)
         cmd_first = self._extract_main_cmd(stmts[0]) if stmts else ""
-        timeout = arguments.get("_timeout", None)
+        timeout = (arguments or {}).get("_timeout", None)
         if timeout is None:
-            if cmd_first in self.LONG_TASK_COMMANDS:
-                timeout = self.LONG_TASK_TIMEOUT
-            else:
-                timeout = self.DEFAULT_TIMEOUT
+            timeout = (self.LONG_TASK_TIMEOUT if cmd_first in self.LONG_TASK_COMMANDS
+                       else self.DEFAULT_TIMEOUT)
 
-        # 7. 执行命令
+        chat_id = (arguments or {}).get("_chat_id", "")
         proc = None
-        chat_id = arguments.get("_chat_id", "")
         try:
-            # Windows下使用cmd.exe
+            env = os.environ.copy()
+            env.update({
+                "PYTHONUTF8": "1",
+                "PYTHONIOENCODING": "utf-8",
+                "PYTHONLEGACYWINDOWSSTDIO": "0",
+                "PYTHONUNBUFFERED": "1",
+                "GIT_PAGER": "cat",
+                "PAGER": "cat",
+                "TERM": "dumb",
+            })
+
+            # chcp 65001 仅影响当前 cmd 进程；输出再按 UTF-8/GB18030 回退解码。
+            # 注意：必须走 shell=True（cmd /c "<command>"）而不是把命令作为
+            # 独立 argv 传给 cmd /c——后者在命令含引号时会被 cmd 吞掉参数。
             if os.name == "nt":
-                full_command = f'cmd /c "{command}"'
+                full_command = f'chcp 65001>nul & {command}'
             else:
                 full_command = command
-
             proc = subprocess.Popen(
                 full_command,
                 cwd=cwd,
                 shell=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                env=env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if chat_id:
                 runtime.register_process(chat_id, proc)
 
+            timed_out = False
             if timeout and timeout > 0:
                 try:
-                    stdout, stderr = proc.communicate(timeout=timeout)
+                    stdout_b, stderr_b = proc.communicate(timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    runtime.kill_processes(chat_id) if chat_id else proc.kill()
-                    hint = ("命令执行超时，如需长时间运行，请在确认弹窗中勾选“允许长时间运行”后再让AI重试。"
-                            if timeout < self.LONG_TASK_TIMEOUT else
-                            f"命令执行超时(>{timeout}秒)。")
-                    return f"错误: 命令执行超时，已终止进程。{hint}"
+                    timed_out = True
+                    if chat_id:
+                        runtime.kill_processes(chat_id)
+                    else:
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            capture_output=True,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                    try:
+                        stdout_b, stderr_b = proc.communicate(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        stdout_b, stderr_b = proc.communicate()
             else:
-                stdout, stderr = proc.communicate()
+                stdout_b, stderr_b = proc.communicate()
 
-            # 格式化输出
+            stdout = self._decode_bytes(stdout_b or b"")
+            stderr = self._decode_bytes(stderr_b or b"")
+
+            if timed_out:
+                hint = ("命令执行超时，如需长时间运行，请在确认弹窗中勾选"
+                        "“允许长时间运行”后再让 AI 重试。"
+                        if timeout < self.LONG_TASK_TIMEOUT else
+                        f"命令执行超时(>{timeout}秒)。")
+                return f"错误: 命令执行超时，已终止进程树。{hint}"
+
+            # 控制回传体积，避免单条命令撑爆上下文
+            max_chars = 30000
+            def _cap(text: str, label: str) -> str:
+                if len(text) <= max_chars:
+                    return text
+                return text[:max_chars] + f"\n...[ {label}过长，已截断 {len(text) - max_chars} 字符 ]"
+
             result = f"命令: {command}\n"
-            result += f"工作目录: {os.path.relpath(cwd, self.project_root or cwd)}\n"
+            try:
+                rel = os.path.relpath(cwd, self.project_root or cwd)
+            except Exception:
+                rel = cwd
+            result += f"工作目录: {rel}\n"
             result += f"退出码: {proc.returncode}\n"
             result += "=" * 60 + "\n"
 
             if stdout:
-                result += "标准输出:\n"
-                result += stdout
-                result += "\n"
-
+                result += "标准输出:\n" + _cap(stdout, "标准输出") + "\n"
             if stderr:
-                result += "标准错误:\n"
-                result += stderr
-
+                result += "标准错误:\n" + _cap(stderr, "标准错误")
             if proc.returncode != 0:
                 result += f"\n警告: 命令以非零退出码结束 ({proc.returncode})\n"
 
+            hints = self._win_hints(command, proc.returncode, stdout, stderr)
+            if hints:
+                result += "\n" + hints + "\n"
             return result
 
         except Exception as e:

@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>基于多轮 Tool Calls 的多模型 AI 编程助手</b><br/>
-  支持 阿里通义(Qwen) / DeepSeek / 智谱(GLM) / Kimi 四大平台
+  支持 Google Gemini / 阿里通义(Qwen) / DeepSeek / 智谱(GLM) / Kimi
 </p>
 
 ---
@@ -17,18 +17,19 @@ YOder 是一款**桌面版 AI 编程助手**，采用「Python FastAPI 后端 + 
 它不仅能像普通聊天机器人一样对话，更能**自主调用工具**完成编程任务：读文件、写代码、搜索网页、执行命令，全程可视化展示思考过程与任务进度。
 
 - 🎨 **动态 WebGL 背景** + 自定义壁纸，颜值在线
-- 🔧 **11 个内置工具**，AI 可自主调用完成任务
+- 🔧 **12 个内置工具**，AI 可自主调用完成任务
 - 🧠 **TODOLIST 驱动模式**：AI 自主拆解任务、逐步执行、实时更新进度
 - ⛓ **旧版思维链模式**：四阶段长文/代码生成管线
-- 🔄 **多模型适配**：一个界面切换四大 AI 平台（自动校验平台/模型匹配）
+- 🔄 **多模型适配**：一个界面切换五大 AI 平台（自动校验平台/模型匹配）
 - 💾 **记忆系统**：AI 概括历史对话，后续对话自动注入上下文
 - 📁 **文件系统访问**：加载文件夹，AI 可直接读写项目代码；附件以卡片展示
 - 💬 **对话级系统提示词**：单对话绑定自定义指令，独立生效
+- 🛡 **风险确认**：删除/下载/安装/系统修改等操作弹窗说明影响，危险关键字高亮
 
 ### 界面预览
 
 <p align="center">
-  <img src="screenshot.png" alt="YOder 界面截图" width="800" />
+  <img src="wallpapers/1.png" alt="YOder 壁纸预览" width="800" />
 </p>
 
 ## 🏗 项目架构
@@ -37,39 +38,45 @@ YOder 是一款**桌面版 AI 编程助手**，采用「Python FastAPI 后端 + 
 YOder/
 ├── func/                    # Python 后端源码
 │   ├── api/                 # FastAPI 路由层
-│   │   ├── main.py          #   App 入口（挂载路由/静态资源）
+│   │   ├── main.py          #   App 入口（挂载路由/静态资源/健康检查）
 │   │   ├── chat_routes.py   #   对话核心（标准模式 + 思维链桥接）
-│   │   ├── chat_mgmt.py     #   对话管理（增删改查）
-│   │   ├── config_routes.py #   全局配置
+│   │   ├── chat_mgmt.py     #   对话管理（增删改查/轮次/文件/TODOLIST）
+│   │   ├── config_routes.py #   全局配置 + /api/platforms
 │   │   ├── memory_routes.py #   记忆系统
 │   │   ├── tools_routes.py  #   工具开关
 │   │   ├── browser_routes.py#   浏览器/文件系统访问
 │   │   └── wallpaper_routes.py # 壁纸管理
 │   ├── agent/               # Agent 模式
-│   │   ├── goal_executor.py #   TODOLIST 驱动执行器
-│   │   └── agent_worker.py  #   Agent 工作器
+│   │   ├── goal_executor.py #   TODOLIST 驱动执行器（确认门控/工具循环）
+│   │   ├── context.py       #   历史裁剪与工具配对修复
+│   │   ├── prompts.py       #   Windows 11 / 工作流系统提示词
+│   │   └── agent_worker.py  #   脚本用同步包装
 │   ├── chainmode/           # 旧版思维链四阶段管线
-│   │   ├── agent_core.py    #   编排器
-│   │   └── taskchunks/      #   阶段一~四实现
 │   ├── chatbot/             # 多模型适配层
-│   │   ├── port.py          #   ChatClient（流式对话）
-│   │   └── *_tools_port.py  #   各平台 Function Calling 适配
+│   │   ├── platforms.py     #   平台/模型/接口地址（单一事实来源）
+│   │   ├── gemini_port.py   #   Gemini 原生 GenerateContent 适配
+│   │   ├── openai_compat_port.py # OpenAI 兼容流式 Tool Calls 共享实现
+│   │   ├── *_tools_port.py  #   各平台差异
+│   │   └── memory_manager.py#   记忆概括
 │   ├── tools/               # 工具系统
 │   │   ├── registry.py      #   工具注册中心
 │   │   ├── executor.py      #   工具执行器
-│   │   └── builtin/         #   10+ 内置工具
+│   │   ├── runtime.py       #   进程/停止/确认/会话内信任
+│   │   ├── risk.py          #   确认弹窗风险评估与高亮
+│   │   └── builtin/         #   12 个内置工具
 │   └── files_reader/        # 文件读取/Token 计算
 ├── frontend/                # 前端源码（Vite + Vanilla JS）
 │   └── src/
 │       ├── main.js          #   应用入口
 │       ├── managers/        #   Chat/Config/UI 管理器
+│       ├── managers/uiMixins/confirm.js # 风险确认弹窗
 │       └── webgl/           #   WebGL 动态背景
 ├── config/                  # 运行时配置（不提交 git）
 │   ├── info.json            #   API Key 与全局参数
 │   └── tools.json           #   工具开关状态
 ├── records/                 # 对话记录（每个会话一个文件夹）
 ├── wallpapers/              # 壁纸图片与状态
-├── tests/                   # 后端单元测试
+├── tests/                   # 后端测试
 ├── build.bat                # 一键打包脚本（PyInstaller）
 ├── start_api.bat            # 源码模式启动脚本
 └── requirements.txt         # Python 依赖
@@ -96,17 +103,40 @@ python -m uvicorn func.api.main:app --host 0.0.0.0 --port 8000 --reload
 http://localhost:8000
 ```
 
-> 前端开发模式（需 Node.js）：进入 `frontend/` 后执行 `npm install && npm run dev`，Vite 会启动热更新开发服务器。
+> 前端开发模式（需 Node.js）：进入 `frontend/` 后执行 `npm install && npm run dev`。
 
 ## 🔑 首次使用配置
 
 1. 启动 YOder 后，点击底部工具栏的 **⚙ 全局设置**
-2. 在「平台」下拉框选择 AI 服务商：**阿里 / DeepSeek / 智谱 / Kimi**
+2. 在「平台」下拉框选择 AI 服务商：**Google Gemini / 阿里 / DeepSeek / 智谱 / Kimi**
 3. 填入对应平台的 **API Key**（在各自官网申请）
-4. 选择模型、调节参数，点击保存
+4. 选择模型（可从建议列表选，也可手填自定义模型名），调节参数，点击保存
 5. 在输入框输入消息即可开始对话
 
-> 💡 各平台模型参考：阿里 `qwen-max` / `qwen-plus`，DeepSeek `deepseek-chat`，智谱 `glm-4`，Kimi `moonshot-v1-8k`
+> 💡 各平台默认模型：Google `gemini-4-argon`，阿里 `qwen-max`，DeepSeek `deepseek-chat`，智谱 `glm-4-plus`，Kimi `moonshot-v1-128k`
+
+## 🟦 Google Gemini 接入
+
+Google 平台默认使用 **Gemini 原生 API**（`generateContent` / `streamGenerateContent`，v1beta），
+并按 Gemini 4 的行为做了完整适配：
+
+- **模型**：`gemini-4-argon`（默认，均衡）、`gemini-4-carbon`（深度推理）、
+  `gemini-4-hydrogen`（快速）、`gemini-4-neon`，以及 `gemini-3.8-flash` 等。
+  支持简写 `gemini-4` → `gemini-4-argon`。
+- **思考档位**：把界面的 low / medium / high 映射到 `thinkingConfig.thinkingLevel`；
+  4 Neon / 4 Hydrogen 额外支持 `xhigh`。
+- **函数调用**：原生 `functionCall` ↔ OpenAI 风格 `tool_calls` 双向转换，
+  并完整保留 `thoughtSignature`——Gemini 4/3 在函数调用轮**强制要求**回传签名，
+  否则会 400。历史里来自其它平台的工具调用会自动使用官方占位签名跳过校验。
+- **流式思考**：`includeThoughts` 打开时，思考摘要通过 `\x01` 通道实时展示。
+- **长输出**：支持 `continuationToken` 续写（最多 8 跳），处理 Gemini 4 的 64K 单跳限制。
+- **采样参数**：Gemini 4 / 3.6+ 会忽略 `temperature`，程序自动不再发送，避免无意义告警。
+
+如果你想继续使用旧的 OpenAI 兼容接入：在全局设置里把 **Google 接口模式** 切到
+“OpenAI 兼容端点”（`https://generativelanguage.googleapis.com/v1beta/openai/`）。
+旧版思维链模式（chainmode）依赖 OpenAI SDK，会自动走该兼容端点。
+
+> 官方文档：<https://aistudio.google.com/docs>
 
 ## 🧰 核心功能
 
@@ -120,7 +150,7 @@ http://localhost:8000
                               输出最终回复
 ```
 
-AI 的思考过程（reasoning/thinking）以**可折叠面板**形式实时展示，可展开查看完整推理链路。
+AI 的思考过程（reasoning/thinking）以**可折叠面板**形式实时展示。
 工具调用轮次**不设上限**，由 AI 自行判断何时结束（用户可随时点击停止按钮中断）。
 
 ### 2. Agent 模式（TODOLIST 驱动）
@@ -130,50 +160,91 @@ AI 的思考过程（reasoning/thinking）以**可折叠面板**形式实时展�
 1. AI 分析用户意图，创建 TODOLIST 任务列表
 2. 逐步执行任务，实时更新状态（待办 → 进行中 → 完成）
 3. 每完成一步可调用工具验证结果
-4. 前端实时渲染任务进度
+4. 前端实时渲染任务进度；切换对话后任务进度仍保留
 
 ### 3. 旧版思维链模式
 
-面向长文/代码生成的**四阶段管线**：框架构建 → 逐任务填充 → 内容审查（最多 6 次） → 最终输出。适合一次性生成完整项目或长文档。
+面向长文/代码生成的**四阶段管线**：框架构建 → 逐任务填充 → 内容审查（最多 6 次） → 最终输出。
 
 ### 4. 记忆系统
 
-- **记忆概括**：手动触发 AI 概括历史对话，后续对话自动注入作为上下文
+- **记忆概括**：手动触发 AI 概括历史对话，**后续对话会真正注入系统提示词**
 - **单轮删除**：可删除对话中的某一轮（user + assistant + tool 消息），记忆标记自动调整
 - **对话持久化**：对话记录、模型配置、壁纸选择均独立存储
 
 ### 5. 文件系统访问
 
 在右侧栏「文件列表」中加载文件夹路径，AI 即可读写该目录下的文件；也可通过 📎 附件按钮直接上传文件参与对话。
-上传的文件在聊天中以**卡片形式**展示（不显示原始内容），点击卡片可在浮窗中查看文件完整内容。
+上传的文件在聊天中以**卡片形式**展示，点击卡片可在浮窗中查看文件完整内容。
 
 ### 6. 对话级系统提示词
 
-在「对话设置」中可为**单个对话**绑定自定义系统提示词，AI 会将其追加到基础提示词之后，仅对该对话生效。适合为特定任务设定专属角色、规则或输出格式。
+在「对话设置」中可为**单个对话**绑定自定义系统提示词，AI 会将其追加到基础提示词之后，仅对该对话生效。
 
 ### 7. 壁纸系统
 
 隐藏入口：**连续点击发送按钮 5 次**，可设置 WebGL 动态渐变 / 纯黑背景 / 自定义图片壁纸，并调节模糊度与透明度。
 
-## 🛠 内置工具（11 个）
+## 🛠 内置工具（12 个）
 
 | 工具 | 功能 | 说明 |
 |------|------|------|
 | read | 文件读取 | 白名单扩展名、路径限制 |
-| write | 文件写入 | 自动创建目录 |
-| edit | 精确编辑 | 文本替换、唯一性检查 |
+| write | 文件写入 | 自动创建目录；写入前确认 |
+| edit | 精确编辑 | 文本替换、唯一性检查；编辑前确认 |
 | glob | 文件搜索 | `**` 递归匹配 |
 | grep | 内容搜索 | 正则表达式 |
-| bash | Shell 命令 | 白名单 + 用户确认 |
+| bash | cmd 命令 | 白名单 + 风险分级确认（Windows cmd.exe） |
+| powershell | PowerShell 命令 | 只读 cmdlet 自动执行，其余确认 |
 | web_search | 联网搜索 | 必应(Bing CN) 搜索 |
 | web_browse | 网页浏览 | trafilatura 正文提取 |
 | selenium_browse | 动态网页浏览 | 支持 JS 渲染页面 |
 | edge_check | 浏览器检测 | Edge WebDriver 引导 |
-| todolist | 任务规划 | AI 自主创建和管理 |
+| todolist | 任务规划 | AI 自主创建和管理，按对话持久化 |
 
-每个工具拥有三级权限：`safe`（自动执行）、`moderate`（需确认）、`dangerous`（强制确认）。可在「🔧 工具箱」中开关各工具。
+### 命令白名单（bash / powershell）
 
-> 💡 `bash` 工具内置了广泛的白名单：涵盖 ffmpeg/ffprobe 音视频处理、Node.js 生态（npm/pnpm/yarn/bun/tsc/vite）、Python 包管理（pip/conda/poetry/uv/pytest）、数据库客户端（mysql/psql/sqlite3/redis-cli）、容器（docker）以及常用文本/压缩工具。
+`bash` 工具覆盖了 Windows 11 常用命令，主要包括：
+
+- **音视频**：ffmpeg / ffprobe / ffplay / sox / yt-dlp
+- **编译构建**：gcc / g++ / clang / cl / make / cmake / ninja / meson /
+  msbuild / dotnet / go / rustc / cargo / java / javac / mvn / gradle
+- **Python / Node**：python / py / pip / conda / poetry / uv / pytest /
+  pyinstaller / node / npm / pnpm / yarn / bun / tsc / vite / webpack
+- **Windows 11 系统**：dir / type / findstr / robocopy / xcopy / mklink /
+  icacls / takeown / attrib / reg / sc / net / netsh / schtasks / taskkill /
+  powercfg / bcdedit / diskpart / sfc / dism / chkdsk / cipher / winget / choco / scoop
+- **包管理 / 数据库 / 容器**：winget / choco / scoop / mysql / psql / sqlite3 /
+  redis-cli / docker / kubectl / helm
+- **网络**：curl / wget / ssh / scp / sftp / ping / tracert / nslookup / netstat
+
+> 不在白名单内的命令会被拒绝；如需执行，请在 UI 中手动确认或扩展白名单。
+
+### 权限与确认
+
+每个工具拥有三级权限：`safe`（自动执行）、`moderate`（需确认）、`dangerous`（强制确认）。
+可在「🔧 工具箱」中开关各工具。
+
+确认弹窗会展示：
+
+- **风险类别**：删除 / 联网 / 安装依赖 / 修改系统 / 执行代码 / 写文件
+- **逐项影响**：删哪个路径、是否递归、是否强制、是否会覆盖
+- **命令高亮**：`del`、`rm`、`format`、`Remove-Item` 等危险词红色高亮，危险开关橙色高亮
+- **影响路径**：提取出的目标路径 / URL
+- **记住选择**：shell 命令只能记住**完全相同的那一条命令**（不会放行后续其他命令），
+  其它工具可按“本对话信任该工具”记住；默认不勾选
+
+硬性拒绝（不弹窗）：`format`、`mkfs`、`dd`、`fdisk`、磁盘 `clean`、删除系统盘根目录、
+fork bomb、删除引导项 / 卷影副本等不可逆操作。
+
+## 🪟 Windows 11 专项优化
+
+- 执行前 `chcp 65001`，注入 `PYTHONUTF8 / PYTHONIOENCODING`，输出按 UTF-8 → GB18030 回退解码
+- 直接以参数数组调用 `cmd`，避免 shell 字符串拼接的引号/注入问题
+- 退出码 9009 / “不是内部或外部命令”给出 PATH、App Execution Alias、`winget install` 提示
+- 文件被占用、权限不足、路径引号、PowerShell 执行策略、`curl` 别名等常见坑给出针对性提示
+- 超时后按进程树 `taskkill`，避免残留子进程
+- 系统提示词内置 cmd / PowerShell 语法选择、Python 别名、MSVC/MinGW 工具链、ffmpeg 路径与覆盖等规范
 
 ## 🔧 打包发布
 
@@ -186,8 +257,13 @@ build.bat
 ## 🧪 测试
 
 ```bash
+pip install -r requirements-dev.txt
 python -m pytest tests/
 ```
+
+测试覆盖：Gemini 原生协议（请求体/流式/函数调用签名/续写/错误）、平台与模型解析、
+命令确认分类与硬拦截、风险高亮、上下文裁剪与工具配对修复、`/api/chat` 完整历史落盘、
+以及 bash / powershell 确认链路。
 
 ## 📄 面向用户教程
 

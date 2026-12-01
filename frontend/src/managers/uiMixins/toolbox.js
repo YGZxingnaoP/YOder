@@ -38,7 +38,8 @@ export const toolboxMixin = {
             {
                 section: '执行与任务',
                 tools: [
-                    { id: 'bash', name: '命令执行', desc: '在允许白名单内执行 cmd 命令(需确认)' },
+                    { id: 'bash', name: '命令执行（cmd）', desc: '在允许白名单内执行 cmd 命令（危险操作需确认）' },
+                    { id: 'powershell', name: 'PowerShell', desc: '执行 PowerShell 命令（只读命令免确认）' },
                     { id: 'todolist', name: '任务规划', desc: 'TODOLIST 任务列表管理' },
                     { id: 'edge_check', name: '浏览器检测', desc: '检测 Edge/WebDriver 环境' },
                 ]
@@ -179,7 +180,7 @@ export const toolboxMixin = {
             html += summaries.map((s, i) => `
                 <div class="memory-card">
                     <div class="memory-index">概括 #${i + 1} (轮次 ${s.round_start}–${s.round_end})</div>
-                    <div>${s.content}</div>
+                    <div style="white-space:pre-wrap;">${this.escapeHtml(s.content || '')}</div>
                 </div>
             `).join('');
         }
@@ -287,11 +288,11 @@ export const toolboxMixin = {
         progressSpan.textContent = `${completed}/${tasks.length}`;
         
         itemsDiv.innerHTML = tasks.map(task => `
-            <div class="todolist-item ${task.status}">
+            <div class="todolist-item ${this.escapeAttr(task.status || '')}">
                 <div class="status-icon"></div>
                 <div class="task-content">
-                    <div class="task-title">${task.title}</div>
-                    ${task.description ? `<div class="task-desc">${task.description}</div>` : ''}
+                    <div class="task-title">${this.escapeHtml(task.title || '')}</div>
+                    ${task.description ? `<div class="task-desc">${this.escapeHtml(task.description)}</div>` : ''}
                 </div>
             </div>
         `).join('');

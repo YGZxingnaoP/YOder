@@ -57,7 +57,7 @@ export class ChatManager {
 
     _getState(chatId) {
         if (!this.chatStates.has(chatId)) {
-            this.chatStates.set(chatId, { messages: [], toolRecords: [], loaded: false });
+            this.chatStates.set(chatId, { messages: [], toolRecords: [], todolist: [], loaded: false });
         }
         return this.chatStates.get(chatId);
     }
@@ -134,11 +134,25 @@ export class ChatManager {
             const state = this._getState(data.chat_id);
             state.messages = [];
             state.toolRecords = [];
+            state.todolist = [];
             state.loaded = true;
 
             // 渲染空视图
             this.uiManager.resetChatView();
             this._updateButtons();
+
+            // 新对话不继承上一个对话的工作目录/附件，避免 AI 越权访问旧项目
+            if (window.app) {
+                window.app.loadedFolder = '';
+                window.app.pendingFiles = [];
+                const pathInput = document.getElementById('file-path-input');
+                if (pathInput) pathInput.value = '';
+                const fileList = document.getElementById('file-list');
+                if (fileList) fileList.innerHTML = '';
+                if (typeof window.app.renderPendingFiles === 'function') {
+                    window.app.renderPendingFiles();
+                }
+            }
 
             // 新建对话后收起其它对话的确认弹窗（其确认仍保留在队列，切回该对话时再显示）
             this.uiManager.refreshConfirmForChat(data.chat_id);
@@ -166,6 +180,7 @@ export class ChatManager {
         this.uiManager.resetChatView();
         this.uiManager.syncMessages(state.messages);
         this.uiManager.syncToolRecords(state.toolRecords);
+        this.uiManager.showTodolist(state.todolist || []);
         this._updateButtons();
 
         // 加载已保存的文件列表
@@ -220,13 +235,16 @@ export class ChatManager {
                     if (hasToolCalls) {
                         // 工具记录：每轮工具调用的 thinking/content 快照存入侧边栏
                         // 同一 assistant 消息多个 tool_call 时，上下文只放第一条，避免重复刷屏
+                        const toolResults = new Map();
+                        let j = i + 1;
+                        while (j < raw.length && raw[j].role === 'tool') {
+                            if (raw[j].tool_call_id) toolResults.set(raw[j].tool_call_id, raw[j]);
+                            j++;
+                        }
                         let firstInMsg = true;
                         for (const tc of m.tool_calls) {
                             const fn = tc.function || {};
-                            const nextMsgs = raw.slice(i + 1);
-                            const toolResult = nextMsgs.find(t =>
-                                t.role === 'tool' && t.tool_call_id === tc.id
-                            );
+                            const toolResult = toolResults.get(tc.id);
                             let resultContent = toolResult ? (toolResult.content || '') : '';
                             if (resultContent.length > 10000) {
                                 resultContent = resultContent.slice(0, 10000) + '\n...(结果过长，已截断)';
@@ -264,6 +282,17 @@ export class ChatManager {
                     }
                 }
                 // role === 'tool' 的消息已合并到 toolRecords，不单独渲染
+            }
+
+            // 恢复该对话的 TODOLIST 进度
+            try {
+                const todoResp = await fetch(`/api/chats/${encodeURIComponent(chatId)}/todos`);
+                if (todoResp.ok) {
+                    const todoData = await todoResp.json();
+                    state.todolist = Array.isArray(todoData.tasks) ? todoData.tasks : [];
+                }
+            } catch (_e) {
+                state.todolist = [];
             }
             state.loaded = true;
         } catch (error) {
@@ -367,6 +396,11 @@ export class ChatManager {
                 signal: abortController.signal
             });
 
+            if (!response.ok || !response.body) {
+                const detail = await response.text().catch(() => '');
+                throw new Error(`服务端返回错误 (${response.status}) ${detail.slice(0, 300)}`);
+            }
+
             await this._consumeStream(task, response, assistantMsg);
         } catch (error) {
             if (error.name === 'AbortError') {
@@ -402,9 +436,10 @@ export class ChatManager {
             }
         } finally {
             task.status = 'done';
+            if (task.stopTimeout) clearTimeout(task.stopTimeout);
             this.activeTasks.delete(taskId);
             assistantMsg.isStreaming = false;
-            this.uiManager.closeToolConfirm(task.chatId);
+            this.uiManager.closeToolConfirm(task.chatId, true);
 
             // 清理完全空的 assistant 消息（工具轮可能产生无思考无正文的空气泡）
             state.messages = state.messages.filter(m => {
@@ -436,7 +471,7 @@ export class ChatManager {
 
     /**
      * 流式消费：只更新数据模型，不直接操作 DOM
-     * 协议标记：\x01=thinking \x02=content \x03=tool_call \x04=tool_result \x05=用户确认
+     * 协议标记：\x01=thinking \x02=content \x03=tool_call \x04=tool_result \x05=用户确认 \x07=TODOLIST
      */
     async _consumeStream(task, response, firstAssistantMsg) {
         const state = this._getState(task.chatId);
@@ -446,6 +481,9 @@ export class ChatManager {
 
         let currentAssistant = firstAssistantMsg;
         let needNewBubble = false;
+        // 同一轮里可能有多个并行工具调用：thinking/content 快照只给第一条，
+        // 避免第二条重复展示同一段上下文。
+        let toolStepSnapshotted = false;
 
         try {
             while (true) {
@@ -463,12 +501,12 @@ export class ChatManager {
 
                 const chunk = decoder.decode(read.value, { stream: true });
                 rawStream += chunk;
-                const lines = rawStream.split(/(?=\x01|\x02|\x03|\x04|\x05)/);
+                const lines = rawStream.split(/(?=\x01|\x02|\x03|\x04|\x05|\x07)/);
                 rawStream = lines.pop() || '';
 
-                // [修复] 若末尾是完整的 JSON 协议事件(\x03/\x04/\x05)，不得滞留到"有下一段数据"才处理。
+                // [修复] 若末尾是完整的 JSON 协议事件(\x03/\x04/\x05/\x07)，不得滞留到"有下一段数据"才处理。
                 //        否则后端在 \x05 处阻塞等待用户确认、不再产生新数据时，确认弹窗将永不出现。
-                if (rawStream && /^[\x03\x04\x05]/.test(rawStream)) {
+                if (rawStream && /^[\x03\x04\x05\x07]/.test(rawStream)) {
                     try {
                         JSON.parse(rawStream.slice(1));
                         lines.push(rawStream);
@@ -482,11 +520,11 @@ export class ChatManager {
                     if (!line) continue;
 
                     if (line.startsWith('\x01')) {
-                        if (needNewBubble) { currentAssistant = this._newAssistantMsg(state); needNewBubble = false; }
+                        if (needNewBubble) { currentAssistant = this._newAssistantMsg(state); needNewBubble = false; toolStepSnapshotted = false; }
                         currentAssistant.thinking += line.slice(1);
                         currentAssistant.isStreaming = true;
                     } else if (line.startsWith('\x02')) {
-                        if (needNewBubble) { currentAssistant = this._newAssistantMsg(state); needNewBubble = false; }
+                        if (needNewBubble) { currentAssistant = this._newAssistantMsg(state); needNewBubble = false; toolStepSnapshotted = false; }
                         currentAssistant.content += line.slice(1);
                         currentAssistant.isStreaming = true;
                     } else if (line.startsWith('\x03')) {
@@ -499,10 +537,11 @@ export class ChatManager {
                                 toolCallId: tc.id || '',
                                 name: tc.name || 'unknown',
                                 args: tc.arguments || '',
-                                thinking: currentAssistant.thinking,
-                                content: currentAssistant.content,
+                                thinking: toolStepSnapshotted ? '' : currentAssistant.thinking,
+                                content: toolStepSnapshotted ? '' : currentAssistant.content,
                                 result: '',
                             });
+                            toolStepSnapshotted = true;
                             // 当前气泡已结束：不在这里清理气泡，等整轮结束由 sendMessage 过滤空气泡
                         } catch (e) {
                             console.error('解析工具调用失败:', e);
@@ -549,8 +588,19 @@ export class ChatManager {
                                 body: JSON.stringify({ req_id: reqId, action: 'reject' })
                             }).catch(() => {});
                         }
+                    } else if (line.startsWith('\x07')) {
+                        // TODOLIST 进度更新
+                        try {
+                            const todo = JSON.parse(line.slice(1));
+                            state.todolist = Array.isArray(todo.tasks) ? todo.tasks : [];
+                            if (task.chatId === this._activeChatId) {
+                                this.uiManager.showTodolist(state.todolist);
+                            }
+                        } catch (e) {
+                            console.error('解析 TODOLIST 失败:', e);
+                        }
                     } else {
-                        if (needNewBubble) { currentAssistant = this._newAssistantMsg(state); needNewBubble = false; }
+                        if (needNewBubble) { currentAssistant = this._newAssistantMsg(state); needNewBubble = false; toolStepSnapshotted = false; }
                         currentAssistant.content += line;
                         currentAssistant.isStreaming = true;
                     }
@@ -559,13 +609,15 @@ export class ChatManager {
                 this._scheduleRender(task.chatId);
             }
         } finally {
-            this.uiManager.closeToolConfirm(task.chatId);
+            try { await reader.cancel(); } catch (_) { /* 已结束 */ }
+            // 流异常结束/断连时，挂起的确认必须按“拒绝”释放，绝不能默认放行
+            this.uiManager.closeToolConfirm(task.chatId, true);
         }
 
         // 处理剩余的原始流（修复：\x04 工具结果滞留时正确回填，不再被当正文拼入污染气泡）
         if (rawStream) {
-            if (needNewBubble) { currentAssistant = this._newAssistantMsg(state); needNewBubble = false; }
-            if (rawStream.startsWith('\x03') || rawStream.startsWith('\x04') || rawStream.startsWith('\x05')) {
+            if (needNewBubble) { currentAssistant = this._newAssistantMsg(state); needNewBubble = false; toolStepSnapshotted = false; }
+            if (rawStream.startsWith('\x03') || rawStream.startsWith('\x04') || rawStream.startsWith('\x05') || rawStream.startsWith('\x07')) {
                 try {
                     const ev = JSON.parse(rawStream.slice(1));
                     if (rawStream.startsWith('\x04')) {
@@ -663,6 +715,13 @@ export class ChatManager {
         if (this._activeChatId === chatId) {
             this.currentChatId = null;
             this.uiManager.resetChatView();
+            if (window.app) {
+                window.app.loadedFolder = '';
+                const pathInput = document.getElementById('file-path-input');
+                if (pathInput) pathInput.value = '';
+                const fileList = document.getElementById('file-list');
+                if (fileList) fileList.innerHTML = '';
+            }
         }
         this._updateButtons();
         if (window.app) window.app.loadChatList();

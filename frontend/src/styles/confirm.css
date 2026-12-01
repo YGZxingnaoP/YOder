@@ -1,0 +1,330 @@
+/* 工具执行确认弹窗（风险说明 + 命令高亮） */
+.tool-confirm-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483647;
+    background: rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(2px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+}
+
+.tool-confirm-box {
+    width: 100%;
+    max-width: 700px;
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+    background: #fff;
+    color: #1f2329;
+    border-radius: 14px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+    overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+.tool-confirm-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 16px 20px;
+    border-bottom: 1px solid #ececec;
+    background: #fafafa;
+}
+
+.tool-confirm-icon {
+    font-size: 22px;
+    line-height: 1;
+}
+
+.tool-confirm-heading {
+    flex: 1;
+    min-width: 0;
+}
+
+.tool-confirm-title {
+    font-size: 15px;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.tool-confirm-sub {
+    margin-top: 3px;
+    font-size: 12px;
+    color: #6b7280;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.risk-badge {
+    flex: 0 0 auto;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 999px;
+    padding: 3px 10px;
+}
+
+.risk-badge-danger {
+    color: #b91c1c;
+    background: #fee2e2;
+}
+
+.risk-badge-warn {
+    color: #92400e;
+    background: #fef3c7;
+}
+
+.risk-badge-info {
+    color: #1d4ed8;
+    background: #dbeafe;
+}
+
+.tool-confirm-body {
+    padding: 16px 20px;
+    overflow-y: auto;
+}
+
+.risk-section-label {
+    font-size: 12px;
+    color: #6b7280;
+    margin-bottom: 6px;
+}
+
+.risk-command,
+.risk-command-plain {
+    margin: 0 0 12px;
+    padding: 12px;
+    background: #0f172a;
+    color: #e5e7eb;
+    border-radius: 8px;
+    font-family: "Cascadia Code", Consolas, "Courier New", monospace;
+    font-size: 12.5px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 220px;
+    overflow: auto;
+}
+
+.risk-token {
+    white-space: pre-wrap;
+}
+
+.risk-token-danger {
+    color: #fecaca;
+    background: rgba(220, 38, 38, 0.45);
+    border-radius: 3px;
+    font-weight: 700;
+    padding: 0 1px;
+}
+
+.risk-token-danger-flag {
+    color: #fdba74;
+    font-weight: 700;
+}
+
+.risk-token-network {
+    color: #fcd34d;
+    font-weight: 600;
+}
+
+.risk-token-code {
+    color: #c4b5fd;
+    font-weight: 600;
+}
+
+.risk-token-path {
+    color: #5eead4;
+}
+
+.risk-token-cmd {
+    color: #93c5fd;
+    font-weight: 700;
+}
+
+.risk-token-flag {
+    color: #a5b4fc;
+}
+
+.risk-token-operator {
+    color: #f9a8d4;
+    font-weight: 700;
+}
+
+.risk-details {
+    margin: 0 0 12px;
+    padding-left: 20px;
+    font-size: 13px;
+    line-height: 1.75;
+    color: #374151;
+}
+
+.risk-details li {
+    margin-bottom: 2px;
+}
+
+.risk-targets {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 12px;
+    font-size: 12px;
+    color: #4b5563;
+}
+
+.risk-targets-label {
+    color: #6b7280;
+}
+
+.risk-targets code {
+    background: #f3f4f6;
+    border: 1px solid #e5e7eb;
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 11.5px;
+    word-break: break-all;
+}
+
+.confirm-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: 13px;
+    color: #374151;
+    cursor: pointer;
+    user-select: none;
+}
+
+.confirm-hint {
+    margin-top: 5px;
+    font-size: 12px;
+    color: #9ca3af;
+    line-height: 1.5;
+}
+
+.tool-confirm-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 13px 20px;
+    border-top: 1px solid #ececec;
+    background: #fafafa;
+}
+
+.confirm-key-hint {
+    margin-right: auto;
+    font-size: 11.5px;
+    color: #9ca3af;
+}
+
+.confirm-btn {
+    border-radius: 8px;
+    padding: 8px 18px;
+    font-size: 14px;
+    cursor: pointer;
+    transition: filter 0.15s ease, transform 0.05s ease;
+}
+
+.confirm-btn:active {
+    transform: translateY(1px);
+}
+
+.confirm-btn:hover {
+    filter: brightness(0.96);
+}
+
+.confirm-btn-reject {
+    border: 1px solid #d1d5db;
+    background: #fff;
+    color: #374151;
+}
+
+.confirm-btn-allow {
+    border: none;
+    background: #2563eb;
+    color: #fff;
+}
+
+.confirm-btn-allow.confirm-btn-danger {
+    background: #dc2626;
+}
+
+.confirm-btn-allow.confirm-btn-warn {
+    background: #d97706;
+}
+
+.confirm-btn-allow.confirm-btn-info {
+    background: #2563eb;
+}
+
+.tool-confirm-box :focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+}
+
+/* 暗色主题适配 */
+#app.dark-theme .tool-confirm-box,
+#app.custom-wallpaper .tool-confirm-box {
+    background: #1b1f27;
+    color: #e5e7eb;
+}
+
+#app.dark-theme .tool-confirm-header,
+#app.custom-wallpaper .tool-confirm-header,
+#app.dark-theme .tool-confirm-actions,
+#app.custom-wallpaper .tool-confirm-actions {
+    background: #151920;
+    border-color: #2a303c;
+}
+
+#app.dark-theme .tool-confirm-sub,
+#app.dark-theme .risk-section-label,
+#app.custom-wallpaper .tool-confirm-sub,
+#app.custom-wallpaper .risk-section-label {
+    color: #9ca3af;
+}
+
+#app.dark-theme .risk-details,
+#app.dark-theme .confirm-option,
+#app.custom-wallpaper .risk-details,
+#app.custom-wallpaper .confirm-option {
+    color: #d1d5db;
+}
+
+#app.dark-theme .risk-targets code,
+#app.custom-wallpaper .risk-targets code {
+    background: #242a35;
+    border-color: #333b49;
+    color: #d1d5db;
+}
+
+#app.dark-theme .confirm-btn-reject,
+#app.custom-wallpaper .confirm-btn-reject {
+    background: #242a35;
+    border-color: #3a4352;
+    color: #e5e7eb;
+}
+
+/* 小屏 */
+@media (max-width: 640px) {
+    .tool-confirm-box {
+        max-height: 92vh;
+    }
+    .tool-confirm-header,
+    .tool-confirm-body,
+    .tool-confirm-actions {
+        padding-left: 14px;
+        padding-right: 14px;
+    }
+    .confirm-key-hint {
+        display: none;
+    }
+}

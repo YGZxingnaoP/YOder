@@ -88,6 +88,23 @@ class BaseTool(ABC):
                 "parameters": self.parameters
             }
         }
+
+    def needs_user_confirm(self, arguments: Dict[str, Any]) -> bool:
+        """
+        执行前是否需要用户确认。
+
+        默认遵循 permission 分级：safe 自动执行，moderate/dangerous 需确认。
+        bash / powershell 等会覆盖此方法做更细粒度的命令分类。
+        """
+        return self.permission in ("moderate", "dangerous")
+
+    def confirm_reason(self, arguments: Dict[str, Any]) -> str:
+        """确认弹窗使用的风险类别（供 risk.build_confirm_payload 展示）。"""
+        if self.permission == "dangerous":
+            return "system"
+        if self.name in ("write", "edit"):
+            return "write"
+        return "other"
     
     def validate_arguments(self, arguments: Dict[str, Any]) -> bool:
         """

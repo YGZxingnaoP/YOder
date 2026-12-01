@@ -1,9 +1,13 @@
 """
 工具运行时状态（跨请求共享但按 chat 隔离）
   - 运行中的子进程表：用户点“停止”/断连时按 chat_id 统一杀进程树
-  - 用户确认等待表：bash 等危险工具执行前/执行中等待前端确认
+  - 用户确认等待表：bash / powershell 等危险工具执行前等待前端确认
+  - 会话内免确认：只允许“信任某个工具”或“信任某一条完全相同的命令”，
+    绝不因为一次允许就放行该工具的全部后续危险操作。
 """
 import asyncio
+import hashlib
+import json
 import subprocess
 import threading
 
@@ -12,17 +16,30 @@ _lock = threading.Lock()
 # chat_id -> set[subprocess.Popen]
 _running_procs = {}
 
-# req_id -> {"chat_id": str, "future": asyncio.Future}
+# req_id -> {"chat_id": str, "future": asyncio.Future, "created": float}
 _confirm_reqs = {}
 
 # chat_id -> threading.Event（用户停止后置位，grep/glob 等长任务可感知）
 _stop_events = {}
 
-# chat_id -> set[tool_name]（本次会话内用户已“信任”的工具，不再逐次询问）
+# chat_id -> set[str]（"tool:<name>" 或 "cmd:<tool>:<sha1>")
 _auto_approve = {}
 
-# 确认超时已移除：确认弹窗未回复就一直显示，直到用户决策 / 停止 / 断连才结束
-# （goal_executor._await_decision 无限等待，断连/停止通过 cancel_confirm_by_chat 置 reject 释放）
+# 确认等待超时（秒）。0 = 永不超时。
+# 前端刷新/崩溃且连接未正常关闭时，超时拒绝可避免整个对话永久卡死。
+CONFIRM_TIMEOUT = 600
+
+
+def _command_fingerprint(tool_name: str, arguments: dict) -> str:
+    """对“完全相同的命令”做稳定指纹。"""
+    args = dict(arguments or {})
+    # 运行时注入的字段不参与指纹
+    for key in list(args.keys()):
+        if key.startswith("_"):
+            args.pop(key, None)
+    raw = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+    digest = hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:16]
+    return f"cmd:{tool_name}:{digest}"
 
 
 # ── 停止事件 ──────────────────────────────────
@@ -56,20 +73,31 @@ def set_stop(chat_id: str):
         ev.set()
 
 
-# ── 会话内工具信任 ────────────────────────────
+# ── 会话内工具/命令信任 ────────────────────────
 
-def is_auto_approved(chat_id: str, tool_name: str) -> bool:
+def is_auto_approved(chat_id: str, tool_name: str, arguments: dict = None) -> bool:
     if not chat_id:
         return False
     with _lock:
-        return tool_name in _auto_approve.get(chat_id, ())
+        approved = _auto_approve.get(chat_id)
+        if not approved:
+            return False
+        if f"tool:{tool_name}" in approved:
+            return True
+        if arguments is not None:
+            return _command_fingerprint(tool_name, arguments) in approved
+        return False
 
 
-def set_auto_approve(chat_id: str, tool_name: str):
+def set_auto_approve(chat_id: str, tool_name: str, arguments: dict = None,
+                     scope: str = "tool"):
+    """scope=tool 信任整个工具；scope=command 只信任这一条命令。"""
     if not chat_id:
         return
+    key = (f"tool:{tool_name}" if scope == "tool"
+           else _command_fingerprint(tool_name, arguments))
     with _lock:
-        _auto_approve.setdefault(chat_id, set()).add(tool_name)
+        _auto_approve.setdefault(chat_id, set()).add(key)
 
 
 def clear_auto_approve(chat_id: str):
@@ -78,6 +106,8 @@ def clear_auto_approve(chat_id: str):
     with _lock:
         _auto_approve.pop(chat_id, None)
 
+
+# ── 子进程 ────────────────────────────────────
 
 def register_process(chat_id: str, proc: subprocess.Popen):
     if not chat_id or not proc or proc.poll() is not None:
@@ -127,23 +157,34 @@ def kill_processes(chat_id: str):
         unregister_process(chat_id, proc)
 
 
+# ── 确认请求 ──────────────────────────────────
+
 def new_confirm_future(chat_id: str, req_id: str) -> asyncio.Future:
     """登记一次待确认请求，返回等待用户决策的 Future"""
     loop = asyncio.get_event_loop()
     fut = loop.create_future()
     with _lock:
-        _confirm_reqs[req_id] = {"chat_id": chat_id, "future": fut}
+        _confirm_reqs[req_id] = {
+            "chat_id": chat_id,
+            "future": fut,
+            "created": loop.time(),
+        }
     return fut
 
 
 def resolve_confirm(req_id: str, decision: dict) -> bool:
-    """前端回传决策 {action: allow|reject|allow_long, timeout_seconds?: int}"""
+    """前端回传决策 {action: allow|reject|allow_long|answer, timeout_seconds?: int}"""
     with _lock:
         item = _confirm_reqs.pop(req_id, None)
     if not item or item["future"].done():
         return False
     item["future"].set_result(decision or {"action": "reject"})
     return True
+
+
+def discard_confirm(req_id: str):
+    with _lock:
+        _confirm_reqs.pop(req_id, None)
 
 
 def cancel_confirm_by_chat(chat_id: str):

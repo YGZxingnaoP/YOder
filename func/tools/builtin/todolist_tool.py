@@ -3,18 +3,38 @@ todolist 工具 - AI自主任务规划
 """
 import json
 import os
+import threading
 from typing import Dict, Any, List, Optional
 from datetime import datetime
 from ..base import BaseTool
 
+# 按 chat_id 持久化任务状态：请求级的工具实例会被克隆，但任务进度不应丢失。
+_TASKS_LOCK = threading.RLock()
+_CHAT_STATE: Dict[str, Dict[str, Any]] = {}
+
+
+def _state_for(chat_id: str) -> Dict[str, Any]:
+    return _CHAT_STATE.setdefault(chat_id or "", {"tasks": {}, "counter": 0})
+
+
+def get_chat_tasks(chat_id: str = "") -> List[Dict[str, Any]]:
+    with _TASKS_LOCK:
+        tasks = _state_for(chat_id).get("tasks", {})
+        return [dict(t) for t in tasks.values()]
+
+
+def clear_chat_tasks(chat_id: str):
+    with _TASKS_LOCK:
+        _CHAT_STATE.pop(chat_id or "", None)
+
 
 class TodoListTool(BaseTool):
     """TODOLIST工具 - AI自主规划和跟踪任务"""
-    
+
     name = "todolist"
     description = "管理任务列表。支持创建任务、更新状态、删除任务、查看进度。AI应分析用户意图后自主创建任务计划,每完成一步更新状态。"
     permission = "safe"
-    
+
     parameters = {
         "type": "object",
         "properties": {
@@ -48,30 +68,47 @@ class TodoListTool(BaseTool):
         },
         "required": ["action"]
     }
-    
+
     def __init__(self, project_root: str = ""):
         super().__init__(project_root)
         self._tasks: Dict[str, Dict[str, Any]] = {}
         self._counter = 0
-    
+
+    def _bind_state(self, chat_id: str):
+        if not chat_id:
+            return
+        state = _state_for(chat_id)
+        self._tasks = state["tasks"]
+        self._counter = state["counter"]
+
+    def _save_counter(self, chat_id: str):
+        if not chat_id:
+            return
+        with _TASKS_LOCK:
+            _state_for(chat_id)["counter"] = self._counter
+
     def execute(self, arguments: Dict[str, Any]) -> str:
         """执行TODOLIST操作"""
-        action = arguments.get("action", "")
-        
-        if action == "create":
-            return self._create_task(arguments)
-        elif action == "update":
-            return self._update_task(arguments)
-        elif action == "delete":
-            return self._delete_task(arguments)
-        elif action == "list":
-            return self._list_tasks()
-        elif action == "get":
-            return self._get_task(arguments)
-        elif action == "clear":
-            return self._clear_tasks()
-        else:
-            return f"错误: 未知操作 '{action}'"
+        chat_id = str((arguments or {}).get("_chat_id") or "")
+        with _TASKS_LOCK:
+            self._bind_state(chat_id)
+            action = arguments.get("action", "")
+            try:
+                if action == "create":
+                    return self._create_task(arguments)
+                elif action == "update":
+                    return self._update_task(arguments)
+                elif action == "delete":
+                    return self._delete_task(arguments)
+                elif action == "list":
+                    return self._list_tasks()
+                elif action == "get":
+                    return self._get_task(arguments)
+                elif action == "clear":
+                    return self._clear_tasks()
+                return f"错误: 未知操作 '{action}'"
+            finally:
+                self._save_counter(chat_id)
     
     def _create_task(self, args: Dict[str, Any]) -> str:
         """创建任务"""
@@ -220,24 +257,32 @@ class TodoListTool(BaseTool):
         self._tasks.clear()
         return f"已清空 {count} 个任务"
     
-    def get_tasks(self) -> List[Dict[str, Any]]:
-        """获取所有任务(供外部调用)"""
-        return list(self._tasks.values())
-    
-    def check_completion(self) -> Dict[str, Any]:
+    def get_tasks(self, chat_id: str = "") -> List[Dict[str, Any]]:
+        """获取指定对话的所有任务（供外部调用）"""
+        if not chat_id:
+            return [dict(t) for t in self._tasks.values()]
+        with _TASKS_LOCK:
+            return [dict(t) for t in _state_for(chat_id).get("tasks", {}).values()]
+
+    def check_completion(self, chat_id: str = "") -> Dict[str, Any]:
         """检查任务完成情况"""
-        if not self._tasks:
-            return {"completed": True, "progress": 0}
-        
-        total = len(self._tasks)
-        completed = sum(1 for t in self._tasks.values() if t["status"] == "completed")
-        failed = sum(1 for t in self._tasks.values() if t["status"] == "failed")
-        
-        return {
-            "completed": completed + failed == total,
-            "progress": (completed / total * 100) if total > 0 else 0,
-            "total": total,
-            "completed_count": completed,
-            "failed_count": failed
-        }
+        with _TASKS_LOCK:
+            if chat_id:
+                tasks = _state_for(chat_id).get("tasks", {})
+            else:
+                tasks = self._tasks
+            if not tasks:
+                return {"completed": True, "progress": 0}
+
+            total = len(tasks)
+            completed = sum(1 for t in tasks.values() if t["status"] == "completed")
+            failed = sum(1 for t in tasks.values() if t["status"] == "failed")
+
+            return {
+                "completed": completed + failed == total,
+                "progress": (completed / total * 100) if total > 0 else 0,
+                "total": total,
+                "completed_count": completed,
+                "failed_count": failed
+            }
 

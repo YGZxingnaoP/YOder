@@ -48,11 +48,11 @@ export const chatListMixin = {
         }
         
         chatListDiv.innerHTML = chats.map(chat => `
-            <div class="chat-item ${chat.id === this.chatManager.currentChatId ? 'active' : ''}" data-chat-id="${chat.id}">
-                <span class="chat-item-name">${chat.name}</span>
+            <div class="chat-item ${chat.id === this.chatManager.currentChatId ? 'active' : ''}" data-chat-id="${this.uiManager.escapeAttr(chat.id)}">
+                <span class="chat-item-name">${this.uiManager.escapeHtml(chat.name)}</span>
                 <div class="chat-item-actions">
-                    <button class="chat-action-btn rename-btn" data-chat-id="${chat.id}" title="重命名">✏</button>
-                    <button class="chat-action-btn delete-btn" data-chat-id="${chat.id}" title="删除">🗑</button>
+                    <button class="chat-action-btn rename-btn" data-chat-id="${this.uiManager.escapeAttr(chat.id)}" title="重命名">✏</button>
+                    <button class="chat-action-btn delete-btn" data-chat-id="${this.uiManager.escapeAttr(chat.id)}" title="删除">🗑</button>
                 </div>
             </div>
         `).join('');

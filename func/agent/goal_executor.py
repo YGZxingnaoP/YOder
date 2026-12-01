@@ -15,6 +15,7 @@ import uuid
 from typing import Dict, Any, List, Callable, Optional
 
 from func.tools import runtime as tool_runtime
+from func.tools.risk import build_confirm_payload
 
 
 def _write_chat_file(chat_file: str, messages: List[Dict[str, Any]]) -> None:
@@ -29,19 +30,6 @@ def _write_chat_file(chat_file: str, messages: List[Dict[str, Any]]) -> None:
         os.replace(tmp, chat_file)
     except Exception:
         pass
-
-
-# 确认请求的元信息，用于生成前端弹窗内容
-def _describe_confirm(tool_name: str, args_str: str) -> str:
-    try:
-        args = json.loads(args_str) if isinstance(args_str, str) else args_str
-    except Exception:
-        args = {}
-    if tool_name == "bash" and args.get("command"):
-        return args["command"]
-    if args.get("file_path") or args.get("path"):
-        return f"{tool_name} -> {args.get('file_path') or args.get('path')}"
-    return f"{tool_name} {args_str}"
 
 
 class GoalExecutor:
@@ -60,15 +48,29 @@ class GoalExecutor:
         tool_executor,
         chat_id: str = "",
         chat_file: str = "",
+        save_callback=None,
     ):
         self.tools_port = tools_port
         self.tool_registry = tool_registry
         self.tool_executor = tool_executor
         self.chat_id = chat_id or ""
         self.chat_file = chat_file or ""
+        self.save_callback = save_callback
         self.result = {}  # 执行结果, 调用方在 async for 结束后读取
         # 停止信号线程事件（工具可感知）
         self._stop_event = None
+
+    def _persist(self, messages: List[Dict[str, Any]]) -> None:
+        """落盘：优先用上层回调（保留被裁剪的完整历史），否则直接写 chat_file。"""
+        if self.save_callback:
+            try:
+                self.save_callback(list(messages))
+                return
+            except Exception:
+                pass
+        if self.chat_file:
+            _write_chat_file(self.chat_file, list(messages))
+
     async def execute(
         self,
         messages: List[Dict[str, Any]],
@@ -90,7 +92,8 @@ class GoalExecutor:
         - \\x02 + text: 正文内容
         - \\x03 + JSON: 工具调用信息 {id,name,arguments}
         - \\x04 + JSON: 工具执行结果 {id,content}
-        - \\x05 + JSON: 需要用户确认 {req_id, tool, args_preview, permission, allow_long}
+        - \\x05 + JSON: 需要用户确认 {req_id, tool, args_preview, risk, permission, allow_long}
+        - \\x07 + JSON: TODOLIST 进度 {tasks:[...]}
 
         Returns:
             {
@@ -103,6 +106,9 @@ class GoalExecutor:
             should_stop = lambda: False
         if chat_file:
             self.chat_file = chat_file
+
+        self.result = {"stopped": False, "tool_calls": 0, "iterations": 0}
+        self._ai_result = {}
 
         # 每轮生成开始：重置该 chat 的停止事件（新建）
         self._stop_event = None
@@ -147,16 +153,23 @@ class GoalExecutor:
                         if result.get("thinking"):
                             messages[-1]["thinking"] = result["thinking"]
                             messages[-1]["reasoning_content"] = result["thinking"]
+                        extra = result.get("provider_extra")
+                        if isinstance(extra, dict) and extra:
+                            messages[-1].update(extra)
                     break
 
                 # ═══ 处理AI响应 ═══
-                if result["tool_calls"]:
+                if result.get("tool_calls"):
                     tool_round += 1
-
                     tool_messages = []
-                    for tc in result["tool_calls"]:
-                        fn = tc.get("function", {})
-                        tcid = tc.get("id") or str(uuid.uuid4())[:8]
+                    calls = result["tool_calls"]
+
+                    for tc in calls:
+                        fn = tc.get("function", {}) or {}
+                        # 修复：把自动生成的 id 写回 tc，否则 assistant.tool_calls 与
+                        # tool.tool_call_id 不一致，下一轮会 400。
+                        tcid = tc.get("id") or f"call_{uuid.uuid4().hex[:8]}"
+                        tc["id"] = tcid
                         name = fn.get("name", "unknown")
                         args_str = fn.get("arguments", "")
 
@@ -167,20 +180,26 @@ class GoalExecutor:
                             "arguments": args_str
                         }, ensure_ascii=False)
 
-                        # 解析参数
+                        # 解析参数（参数损坏时不要假装成功：明确告知模型）
+                        args_error = None
                         try:
                             args = json.loads(args_str) if isinstance(args_str, str) and args_str.strip() else {}
-                        except json.JSONDecodeError:
+                            if not isinstance(args, dict):
+                                raise ValueError("arguments 必须是 JSON 对象")
+                        except Exception:
                             args = {}
+                            args_error = "工具参数不是合法 JSON 对象"
 
                         # ── 确认门控 ──
                         tool = self.tool_registry.get(name) if self.tool_registry else None
                         permission = getattr(tool, "permission", "safe") if tool else "safe"
                         decision = {"action": "allow", "timeout_seconds": None}
 
-                        auto = confirm_enabled and self.chat_id and tool_runtime.is_auto_approved(self.chat_id, name)
+                        auto = (confirm_enabled and self.chat_id and
+                                tool_runtime.is_auto_approved(self.chat_id, name, args))
                         need_confirm = False
-                        if confirm_enabled and self.chat_id and not auto and tool is not None:
+                        if (confirm_enabled and self.chat_id and not auto and
+                                tool is not None and args_error is None):
                             _need_fn = getattr(tool, "needs_user_confirm", None)
                             if callable(_need_fn):
                                 try:
@@ -189,21 +208,42 @@ class GoalExecutor:
                                     need_confirm = True
                         if need_confirm:
                             req_id = str(uuid.uuid4())
-                            preview = _describe_confirm(name, args_str)
+                            category = None
+                            reason_fn = getattr(tool, "confirm_reason", None)
+                            if callable(reason_fn):
+                                try:
+                                    category = reason_fn(args)
+                                except Exception:
+                                    category = None
+                            payload = build_confirm_payload(name, args, args_str,
+                                                            category=category)
                             future = tool_runtime.new_confirm_future(self.chat_id, req_id)
-                            long_cmd = (name == "bash")
+                            long_cmd = name in ("bash", "powershell")
                             yield "\x05" + json.dumps({
                                 "req_id": req_id,
                                 "chat_id": self.chat_id,
                                 "tool": name,
                                 "permission": permission,
-                                "args_preview": preview[:4000],
+                                "args_preview": payload.get("preview", "")[:4000],
+                                "risk": payload.get("risk", {}),
                                 "allow_long": long_cmd,
                             }, ensure_ascii=False)
-                            decision = await self._await_decision(future, should_stop)
-                            # 处理“本次会话信任此工具”
-                            if isinstance(decision, dict) and decision.get("remember") in ("tool", "chat"):
-                                tool_runtime.set_auto_approve(self.chat_id, name)
+                            decision = await self._await_decision(
+                                future, should_stop, req_id
+                            )
+
+                            # 会话内信任：shell 只能“信任这一条命令”，
+                            # 绝不允许一次允许就放行后续所有命令。
+                            if isinstance(decision, dict):
+                                remember = (decision.get("remember") or "").strip()
+                                if remember == "command" and long_cmd:
+                                    tool_runtime.set_auto_approve(
+                                        self.chat_id, name, args, scope="command"
+                                    )
+                                elif remember == "tool" and not long_cmd:
+                                    tool_runtime.set_auto_approve(
+                                        self.chat_id, name, scope="tool"
+                                    )
 
                         # 注入运行时上下文
                         if self.chat_id:
@@ -213,34 +253,53 @@ class GoalExecutor:
                         if self._stop_event is not None:
                             args["_stop_event"] = self._stop_event
 
-                        action = decision.get("action", "allow") if isinstance(decision, dict) else "allow"
-                        # 用户选择长时间运行/超时无限制 → bash 不设硬超时
-                        if action in ("allow_long", "allow"):
-                            if action == "allow_long":
-                                args["_timeout"] = None
-                            elif decision.get("timeout_seconds") not in (None, ""):
-                                try:
-                                    args["_timeout"] = int(decision["timeout_seconds"])
-                                except (TypeError, ValueError):
-                                    pass
+                        action = "reject"
+                        if isinstance(decision, dict):
+                            candidate = decision.get("action") or "reject"
+                            if candidate in ("allow", "allow_long"):
+                                action = candidate
+                        if action not in ("allow", "allow_long"):
+                            action = "reject"
 
-                        if action == "reject":
+                        if args_error:
+                            content = f"错误: {args_error}。请重新生成合法的工具参数。"
+                        elif action == "reject":
                             reason = decision.get("reason", "") if isinstance(decision, dict) else ""
                             content = (f"用户拒绝了工具 {name} 的执行"
                                        + (f"（原因: {reason}）" if reason else "")
                                        + "。请向用户说明需要此操作的原因，或改用允许范围内的其他方式。")
+                        elif should_stop():
+                            stopped = True
+                            content = "用户已停止生成，工具未执行。"
                         else:
                             # allow / allow_long 走同一执行路径
-                            if should_stop():
-                                stopped = True
-                                content = "用户已停止生成，工具未执行。"
-                            else:
-                                if self._stop_event is not None:
-                                    self._stop_event.clear()
-                                content = await asyncio.to_thread(self._execute_tool_sync, name, args)
+                            if action == "allow_long":
+                                args["_timeout"] = None
+                            elif isinstance(decision, dict) and decision.get("timeout_seconds") not in (None, ""):
+                                try:
+                                    args["_timeout"] = int(decision["timeout_seconds"])
+                                except (TypeError, ValueError):
+                                    pass
+                            if self._stop_event is not None:
+                                self._stop_event.clear()
+                            content = await asyncio.to_thread(
+                                self._execute_tool_sync, name, args
+                            )
 
                         if should_stop():
                             stopped = True
+
+                        # todolist：广播当前任务列表，前端实时渲染任务面板
+                        if name == "todolist" and tool is not None:
+                            try:
+                                get_tasks = getattr(tool, "get_tasks", None)
+                                if callable(get_tasks):
+                                    tasks = get_tasks(self.chat_id)
+                                    yield "\x07" + json.dumps(
+                                        {"tasks": tasks}, ensure_ascii=False
+                                    )
+                            except Exception:
+                                pass
 
                         # yield \x04: 工具执行结果（含 tool_call_id）
                         yield "\x04" + json.dumps({
@@ -255,26 +314,27 @@ class GoalExecutor:
                             "content": content[:30000]
                         })
 
-                        if stopped:
-                            break
-
-                    # 添加到消息历史
+                    # 添加到消息历史（所有 tool_calls 都有对应的 tool 结果，
+                    # 即使中途停止也会用占位结果补齐，保证历史可回放）
                     assistant_msg = {
                         "role": "assistant",
-                        "content": result["content"],
-                        "tool_calls": result["tool_calls"]
+                        "content": result.get("content") or "",
+                        "tool_calls": calls
                     }
                     if result.get("thinking"):
                         assistant_msg["thinking"] = result["thinking"]
                         # Preserved Thinking 模型（kimi-k2.7-code/k3、deepseek-reasoner 等）
                         # 要求回传 reasoning_content，否则下一轮会丢失思考上下文
                         assistant_msg["reasoning_content"] = result["thinking"]
+                    extra = result.get("provider_extra")
+                    if isinstance(extra, dict) and extra:
+                        assistant_msg.update(extra)
                     messages.append(assistant_msg)
                     messages.extend(tool_messages)
 
                     # 增量落盘（整轮完成）
-                    if self.chat_file:
-                        await asyncio.to_thread(_write_chat_file, self.chat_file, list(messages))
+                    if self.chat_file or self.save_callback:
+                        await asyncio.to_thread(self._persist, list(messages))
 
                     if stopped:
                         break
@@ -284,19 +344,24 @@ class GoalExecutor:
                     if result.get("finish_reason") == "error":
                         break
 
+                    content = result.get("content") or ""
                     # 无工具调用 → 最终响应
-                    if not result["content"].strip() and tool_round == 0:
+                    if not content.strip() and tool_round == 0:
                         # 首轮就无内容：直接追加一条提示，不产生空 assistant 消息
                         fallback = "[AI思考后未产出内容，请重试]" if result.get("thinking") else "[AI未给出回复，请重试]"
                         messages.append({"role": "assistant", "content": fallback})
                         yield "\x02" + fallback
                     else:
-                        messages.append({"role": "assistant", "content": result["content"]})
+                        final_msg = {"role": "assistant", "content": content}
                         if result.get("thinking"):
-                            messages[-1]["thinking"] = result["thinking"]
-                            messages[-1]["reasoning_content"] = result["thinking"]
-                    if self.chat_file:
-                        await asyncio.to_thread(_write_chat_file, self.chat_file, list(messages))
+                            final_msg["thinking"] = result["thinking"]
+                            final_msg["reasoning_content"] = result["thinking"]
+                        extra = result.get("provider_extra")
+                        if isinstance(extra, dict) and extra:
+                            final_msg.update(extra)
+                        messages.append(final_msg)
+                    if self.chat_file or self.save_callback:
+                        await asyncio.to_thread(self._persist, list(messages))
                     break
         finally:
             # 无论正常结束 / 停止 / 断连，都清理该 chat 的进程与待确认项
@@ -311,15 +376,29 @@ class GoalExecutor:
             "iterations": iteration,
         }
 
-    async def _await_decision(self, future, should_stop):
-        """等待前端确认，直到用户决策 / 用户停止 / 断连。
-        不设超时：确认弹窗未收到回复就一直等待（断连/停止由 cancel_confirm_by_chat 置 reject 释放）。"""
+    async def _await_decision(self, future, should_stop, req_id: str = ""):
+        """等待前端确认，直到用户决策 / 用户停止 / 断连 / 确认超时。
+
+        CONFIRM_TIMEOUT>0 时超时自动拒绝并清理登记，避免前端刷新/崩溃后
+        整个对话永久卡在“正在生成”。"""
+        loop = asyncio.get_event_loop()
+        start = loop.time()
         while True:
             if future.done():
-                return future.result()
+                try:
+                    return future.result()
+                except asyncio.CancelledError:
+                    return {"action": "reject", "reason": "确认已取消"}
             if should_stop():
+                if req_id:
+                    tool_runtime.discard_confirm(req_id)
                 return {"action": "reject", "reason": "用户停止了生成"}
-            await asyncio.sleep(0.2)
+            timeout = getattr(tool_runtime, "CONFIRM_TIMEOUT", 0) or 0
+            if timeout > 0 and (loop.time() - start) > timeout:
+                if req_id:
+                    tool_runtime.discard_confirm(req_id)
+                return {"action": "reject", "reason": "确认超时（请重新发送消息）"}
+            await asyncio.sleep(0.1)
 
     def _execute_tool_sync(self, name: str, args: Dict[str, Any]) -> str:
         """在线程中执行工具（registry.execute 为同步实现）"""
