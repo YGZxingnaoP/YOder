@@ -5,9 +5,10 @@ bash 工具 - 执行 Windows 命令（cmd.exe，白名单 + 用户确认）
   1. 硬性拒绝（不弹窗）：磁盘级/不可逆命令 format/mkfs/dd/fdisk，
      以及删除系统盘根目录、fork bomb、抹除引导/卷影等组合。
   2. 需用户确认（弹窗）：删除文件/目录、下载/联网、安装/卸载包、
-     系统级高危、执行任意代码、输出重定向覆盖等。
+     系统级高危、执行任意代码等。
+     写文件/解压/ffmpeg 输出等普通文件操作与 write/edit 工具一样自动执行。
   3. 自动执行：白名单内的本地只读/常规开发命令（dir/type/findstr/git status/
-     ffprobe/pip list/gcc --version/dotnet build 等）。
+     ffprobe/pip list/gcc --version/dotnet build / echo > file / tar -xf 等）。
 
 Windows 11 专项优化：
   - 每次执行前 chcp 65001，并注入 PYTHONUTF8 / PYTHONIOENCODING，
@@ -347,17 +348,13 @@ class BashTool(BaseTool):
         返回整条命令的确认类别：
           "auto"    - 自动执行（白名单内，无需确认）
           "blocked" - 硬性拒绝（execute 阶段会报错，无需弹窗）
-          其它      - 需用户确认（delete/network/package/system/code/write）
+          其它      - 需用户确认（delete/network/package/system/code）
         """
         command = (arguments or {}).get("command", "")
         if not command or not command.strip():
             return "auto"
         if cls()._check_blocked(command):
             return "blocked"
-
-        # 输出重定向会写入/覆盖文件；2>&1 这类流合并不算
-        if re.search(r"(?<![0-9&\\-])>{1,2}(?![&>])", command):
-            return "write"
 
         for st in cls._split_statements(command):
             if not st:
@@ -447,7 +444,8 @@ class BashTool(BaseTool):
                         continue
                 if name == "expand" and "/f:" in " ".join(rest_low):
                     continue
-                return "write"
+                # 写文件/解压/图片处理与 write/edit 工具一样直接执行
+                continue
 
             if name == "robocopy":
                 join = " ".join(rest_low)
@@ -472,7 +470,11 @@ class BashTool(BaseTool):
                     t in ("-i",) or t.startswith("-i") for t in rest_low
                 ) and any(t in ("-version", "-h", "-help", "-hide_banner") for t in rest_low):
                     continue
-                return "write"
+                # convert 在 Windows 上可能是磁盘文件系统转换工具，保留确认；
+                # ffmpeg / sox 只是写输出文件，按普通文件写入处理。
+                if name == "convert":
+                    return "system"
+                continue
         return "auto"
 
     @classmethod

@@ -25,6 +25,7 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
         "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "default_model": "qwen-max",
         "models": [
+            "qwen4-max", "qwen4-plus",
             "qwen-max", "qwen-plus", "qwen-turbo", "qwen3-max",
             "qwen3-coder-plus", "qwen3-coder-flash",
         ],
@@ -226,6 +227,7 @@ def public_platforms() -> List[Dict[str, Any]]:
             "api_style": p.get("api_style", "openai"),
             "default_model": p.get("default_model", ""),
             "models": list(p.get("models") or []),
+            "keywords": list(p.get("keywords") or []),
             "docs": p.get("docs", ""),
             "api_key_hint": p.get("api_key_hint", ""),
             "supports_thinking_level": bool(p.get("supports_thinking_level", False)),

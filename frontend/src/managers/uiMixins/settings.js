@@ -172,13 +172,34 @@ export const settingsMixin = {
                 modelList.innerHTML = (platform.models || [])
                     .map(m => `<option value="${this.escapeAttr(m)}"></option>`).join('');
             }
-            // 切换平台时若模型明显属于旧平台，给出默认建议（不强制覆盖自定义）
+            // 切换平台时只纠正“明显属于其它平台”的模型，不能覆盖本平台的自定义模型。
+            // 例如阿里平台下的 qwen4-max 虽然不在建议列表里，但包含 qwen 关键词，
+            // 必须保留；否则用户永远存不进自定义模型。
             if (platform && modelInput) {
                 const cur = modelInput.value.trim().toLowerCase();
-                const own = (platform.models || []).some(m => m.toLowerCase() === cur);
-                const looksForeign = ['qwen', 'deepseek', 'glm', 'kimi', 'moonshot', 'gemini']
-                    .some(k => cur.includes(k) && !(platform.models || []).some(m => m.toLowerCase() === cur));
-                if (!cur || looksForeign) modelInput.value = platform.default_model || '';
+                const fallbackKeywords = {
+                    '阿里': ['qwen', '通义'],
+                    'DeepSeek': ['deepseek'],
+                    '智谱': ['glm', 'chatglm'],
+                    'Kimi': ['moonshot', 'kimi'],
+                    'Google': ['gemini', 'gemma'],
+                };
+                const keywordsOf = (p) => (
+                    Array.isArray(p.keywords) && p.keywords.length
+                        ? p.keywords : (fallbackKeywords[p.id] || [])
+                ).map(k => String(k).toLowerCase());
+
+                const ownKeywords = keywordsOf(platform);
+                const otherKeywords = this._platforms()
+                    .filter(p => p.id !== platform.id)
+                    .flatMap(keywordsOf);
+
+                const matchesOwn = ownKeywords.some(k => k && cur.includes(k));
+                const matchesOther = otherKeywords.some(k => k && cur.includes(k));
+
+                if (!cur || (matchesOther && !matchesOwn)) {
+                    modelInput.value = platform.default_model || '';
+                }
             }
         };
 

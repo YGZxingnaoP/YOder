@@ -11,8 +11,8 @@ class EditTool(BaseTool):
     """精确文本替换工具"""
     
     name = "edit"
-    description = "在文件中进行精确的文本替换。需要提供旧文本和新文本,会完全匹配旧文本并替换为新文本。"
-    permission = "moderate"
+    description = "在文件中进行精确的文本替换。需要提供旧文本和新文本,会完全匹配旧文本并替换为新文本；仅允许修改已加载的工作目录。"
+    permission = "safe"
     
     parameters = {
         "type": "object",

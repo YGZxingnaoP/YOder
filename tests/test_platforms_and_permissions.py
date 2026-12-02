@@ -14,7 +14,7 @@ from func.chatbot.platforms import (
 )
 from func.chatbot.tools_port_factory import ToolsPortFactory
 from func.tools import runtime as tool_runtime
-from func.tools.builtin import BashTool, PowerShellTool
+from func.tools.builtin import BashTool, PowerShellTool, WriteTool, EditTool
 from func.tools.risk import analyze_command, build_confirm_payload
 
 
@@ -30,6 +30,8 @@ def test_platform_registry_has_gemini4():
     pub = {p["id"]: p for p in public_platforms()}
     assert pub["Google"]["native_gemini"] is True
     assert "gemini-4-argon" in pub["Google"]["models"]
+    assert "qwen" in pub["阿里"]["keywords"]
+    assert "qwen4-max" in pub["阿里"]["models"]
 
 
 def test_resolve_model_keeps_google_and_fixes_mismatch():
@@ -40,6 +42,8 @@ def test_resolve_model_keeps_google_and_fixes_mismatch():
     assert resolve_model("Google", "") == "gemini-4-argon"
     assert resolve_model("阿里", "deepseek-chat") == "qwen-max"
     assert resolve_model("阿里", "gemini-4") == "qwen-max"
+    assert resolve_model("阿里", "qwen4-max") == "qwen4-max"
+    assert resolve_model("阿里", "qwen4.5-plus") == "qwen4.5-plus"
     assert resolve_model("阿里", "my-custom-model") == "my-custom-model"
 
 
@@ -91,8 +95,10 @@ def test_bash_confirmation_categories():
         "reg add HKCU\\Software\\X /v Y /d 1": "system",
         "python -c \"print(1)\"": "code",
         "powershell -Command Get-ChildItem": "code",
-        "echo hi > out.txt": "write",
-        "tar -xf a.tar": "write",
+        "echo hi > out.txt": "auto",
+        "tar -xf a.tar": "auto",
+        "ffmpeg -y -i in.mp4 out.mp4": "auto",
+        "convert C: /fs:ntfs": "system",
         "robocopy a b /MIR": "delete",
         "dotnet build": "auto",
         "python -V": "auto",
@@ -115,21 +121,60 @@ def test_powershell_confirmation_and_blocks():
         "Get-Content .\\a.txt | Select-String foo",
         "Get-Process | Where-Object { $_.Name -eq 'pwsh' }",
         "Test-Path C:\\Windows",
+        "Get-NetTCPConnection -State Listen",
+        "Get-Volume",
+        "Test-NetConnection example.com",
+        "Get-Command Remove-Item",
+        "git status",
+        "git diff",
+        "pip list",
+        "python --version",
+        "Set-Content a.txt hi",
+        "New-Item -ItemType Directory abc",
+        "Write-Output \"Remove-Item is just text\"",
+        "Get-Content C:\\git\\notes.txt",
+        "whoami",
+        "ipconfig /all",
+        "gcc --version",
+        "ffmpeg -version",
+        "robocopy a b /E",
     ]
     for cmd in auto:
         assert PowerShellTool.confirm_reason({"command": cmd}) == "auto", cmd
 
+    assert PowerShellTool.confirm_reason(
+        {"command": "ipconfig /release"}
+    ) == "system"
+    assert PowerShellTool.confirm_reason(
+        {"command": "robocopy a b /MIR"}
+    ) == "delete"
     assert PowerShellTool.confirm_reason({"command": "Remove-Item .\\a.txt"}) == "delete"
     assert PowerShellTool.confirm_reason(
         {"command": "Get-ChildItem | ForEach-Object { Remove-Item $_ }"}
     ) == "delete"
-    assert PowerShellTool.confirm_reason({"command": "Set-Content a.txt hi"}) == "write"
+    assert PowerShellTool.confirm_reason(
+        {"command": "Get-ChildItem | Remove-Item -Recurse"}
+    ) == "delete"
+    assert PowerShellTool.confirm_reason(
+        {"command": "Get-Process | Stop-Process"}
+    ) == "system"
+    assert PowerShellTool.confirm_reason({"command": "git clone https://x/y"}) == "network"
+    assert PowerShellTool.confirm_reason({"command": "pip install requests"}) == "network"
     assert PowerShellTool.confirm_reason(
         {"command": "Invoke-WebRequest https://example.com"}
     ) == "network"
     assert PowerShellTool.confirm_reason(
         {"command": "Stop-Computer -Force"}
     ) == "system"
+    assert PowerShellTool.confirm_reason(
+        {"command": "Set-ExecutionPolicy RemoteSigned"}
+    ) == "system"
+    assert PowerShellTool.confirm_reason(
+        {"command": "python scripts/build.py"}
+    ) == "code"
+    assert PowerShellTool.confirm_reason(
+        {"command": "ForEach-Object { python scripts/build.py }"}
+    ) == "code"
     assert PowerShellTool.confirm_reason(
         {"command": "Clear-Disk -Number 1"}
     ) == "blocked"
@@ -170,6 +215,17 @@ def test_powershell_51_guard(monkeypatch):
     assert "PowerShell 5.1" in result
     assert "&&" in result
     assert ";" in result
+
+
+def test_write_edit_do_not_require_confirmation():
+    write = WriteTool(project_root=PROJECT_ROOT)
+    edit = EditTool(project_root=PROJECT_ROOT)
+    assert write.permission == "safe"
+    assert edit.permission == "safe"
+    assert not write.needs_user_confirm({"file_path": "a.txt", "content": "x"})
+    assert not edit.needs_user_confirm({
+        "file_path": "a.txt", "old_text": "a", "new_text": "b"
+    })
 
 
 def test_session_trust_is_command_scoped():
@@ -213,3 +269,10 @@ def test_config_save_preserves_unsubmitted_keys_and_alias(monkeypatch):
     assert saved["api_keys"]["DeepSeek"] == "sk-keep"
     assert saved["api_keys"]["阿里"] == "sk-qwen"
     assert saved["google_api_mode"] == "native"
+
+    # 阿里平台下 qwen4-max 这类“包含本平台关键词但不在建议列表”的模型必须保留
+    saved.clear()
+    cfg2 = ConfigModel(platform="阿里", model="qwen4-max",
+                       api_keys={"阿里": "sk-qwen"})
+    asyncio.run(config_routes.save_config(cfg2))
+    assert saved["model"] == "qwen4-max"

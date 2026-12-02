@@ -90,8 +90,92 @@ _BLOCKED_PATTERNS = [
      "删除磁盘根目录"),
 ]
 
-# 语句分隔：; 换行 && ||（管道不拆，管道两侧都检查）
-_SEGMENT_RE = re.compile(r"(?:\r?\n|;|&&|\|\|)")
+# 语句/管道分隔：; 换行 && || |（脚本块内部由 _scan_script_blocks 另行检查）
+_SEGMENT_RE = re.compile(r"(?:\r?\n|;|&&|\|\||\|)")
+
+# ── 命令级分类（避免“正则看见 git 就弹网络确认”这类误报）──────────
+_PKG_COMMANDS = {
+    "git", "pip", "pip3", "npm", "npx", "pnpm", "yarn", "bun",
+    "conda", "uv", "winget", "choco", "scoop", "dotnet",
+}
+_PKG_READONLY_SUB = {
+    "list", "ls", "show", "info", "view", "status", "log", "diff",
+    "branch", "remote", "config", "root", "prefix", "freeze", "check",
+    "outdated", "search", "why", "explain", "query", "get", "version",
+    "help", "--version", "-v", "-h", "--help",
+}
+_GIT_NETWORK_SUB = {"clone", "fetch", "pull", "push", "submodule", "ls-remote"}
+
+_CODE_EXTERNAL = {
+    "python", "python3", "py", "node", "deno", "java", "cmd", "powershell",
+    "pwsh", "cscript", "wscript", "mshta", "rundll32", "regsvr32", "bash", "sh",
+}
+_VERSION_FLAGS = {"-v", "-V", "--version", "-h", "--help", "/?", "version"}
+
+# 只读外部命令（不是 cmdlet，但也常被 AI 调用）
+_READONLY_EXTERNAL = {
+    "whoami", "hostname", "ver", "systeminfo", "ipconfig", "ping", "tracert",
+    "tracert6", "pathping", "nslookup", "netstat", "getmac", "arp", "route",
+    "tasklist", "quser", "query", "gpresult", "klist", "openfiles",
+    "driverquery", "where", "date", "time",
+}
+
+# 构建/文件/媒体类外部命令：按普通操作自动执行
+_BUILD_FILE_EXTERNAL = {
+    "gcc", "g++", "clang", "clang++", "cl", "make", "mingw32-make", "cmake",
+    "ninja", "meson", "msbuild", "cargo", "rustc", "go", "javac", "mvn",
+    "gradle", "gradlew", "node-gyp", "tar", "7z", "unzip", "rar", "unrar",
+    "xz", "gzip", "zip", "magick", "ffmpeg", "ffprobe", "sox", "mkdir", "md",
+    "robocopy", "xcopy",
+}
+
+_READONLY_PREFIXES = (
+    "get-", "test-", "resolve-", "select-", "where-", "sort-", "measure-",
+    "format-", "out-", "write-", "convertto-", "convertfrom-", "compare-",
+    "group-", "join-", "split-", "find-", "search-", "show-", "read-",
+    "wait-", "trace-",
+)
+_DELETE_PREFIXES = ("remove-", "clear-", "erase-")
+_SYSTEM_PREFIXES = (
+    "stop-", "restart-", "suspend-", "resume-", "disable-", "enable-",
+    "register-", "unregister-", "install-", "uninstall-", "update-",
+    "grant-", "revoke-", "block-", "unblock-", "deny-", "allow-",
+    "protect-", "unprotect-", "optimize-", "repair-", "reset-", "restore-",
+    "mount-", "dismount-", "lock-", "unlock-", "initialize-", "resize-",
+    "set-", "new-", "add-", "import-", "export-", "save-", "publish-",
+    "send-", "receive-", "compress-", "expand-", "convert-",
+)
+_CODE_PREFIXES = ("invoke-",)
+_WRITE_PREFIXES = ("copy-", "move-", "rename-", "tee-")
+
+# 脚本块内才扫描的高危命令；普通参数里的同名文本不应触发确认
+_SCRIPT_BLOCK_RULES = [
+    (re.compile(r"(?<![\w$-])(?:remove-item|clear-content|clear-recyclebin|"
+                r"remove-itemproperty|remove-partition|remove-localuser|"
+                r"\bri\b|\bdel\b|\berase\b|\brm\b|\brd\b)(?![\w-])", re.I),
+     "delete"),
+    (re.compile(r"(?<![\w$-])(?:stop-computer|restart-computer|stop-service|"
+                r"start-service|stop-process|set-service|set-executionpolicy|"
+                r"set-itemproperty|set-acl|register-scheduledtask|"
+                r"unregister-scheduledtask|bcdedit|diskpart|dism|sfc|chkdsk|"
+                r"cipher|takeown|icacls|attrib|mountvol|fsutil|wusa|msiexec|"
+                r"regedit|runas|cmdkey|gpupdate|logoff|wmic|taskkill|shutdown|"
+                r"sc\.exe|reg\.exe|net\.exe)(?![\w-])", re.I),
+     "system"),
+    (re.compile(r"(?<![\w$-])(?:invoke-expression|iex|start-process|start-job|"
+                r"invoke-command|add-type|new-object|python3?|py|node|deno|"
+                r"java|cmd|powershell|pwsh|mshta|rundll32|regsvr32|cscript|wscript)"
+                r"(?![\w-])", re.I),
+     "code"),
+    (re.compile(r"(?<![\w$-])(?:invoke-webrequest|iwr|invoke-restmethod|irm|"
+                r"start-bitstransfer|curl|wget|ssh|scp|sftp|ftp|tftp|nc|telnet)"
+                r"(?![\w-])", re.I),
+     "network"),
+    (re.compile(r"(?<![\w$-])git\s+(?:clone|fetch|pull|push|submodule|ls-remote)"
+                r"(?![\w-])", re.I),
+     "network"),
+]
+_CATEGORY_PRIORITY = ("delete", "system", "code", "network")
 
 # exe 路径 -> "5.1.26100.9818 (Desktop)" / "7.5.0 (Core)"
 _VERSION_CACHE: Dict[str, str] = {}
@@ -234,6 +318,130 @@ class PowerShellTool(BaseTool):
         return None
 
     @classmethod
+    def _segment_tokens(cls, segment: str) -> List[str]:
+        tokens = [t.strip('"').strip("'") for t in re.findall(
+            r'"[^"]*"|\'[^\']*\'|\S+', segment or ""
+        )]
+        i = 0
+        while i < len(tokens) and tokens[i] in ("&", "."):
+            i += 1
+        # 跳过 `$x = command` 形式的赋值前缀
+        if i + 2 < len(tokens) and re.match(r"^\$\w+$", tokens[i]) and tokens[i + 1] == "=":
+            i += 2
+        return tokens[i:]
+
+    @classmethod
+    def _classify_segment(cls, segment: str) -> Optional[str]:
+        """返回单个管道/语句段的风险类别；None 表示可直接执行。"""
+        tokens = cls._segment_tokens(segment)
+        if not tokens:
+            return None
+        raw = tokens[0]
+        base = os.path.basename(raw).lower()
+        cmd = base[:-4] if base.endswith(".exe") else base
+        rest = tokens[1:]
+        low_rest = [t.lower() for t in rest]
+        sub = next((t for t in low_rest
+                    if not t.startswith("-") and not t.startswith("/")), None)
+
+        # 包管理 / VCS：按子命令区分只读与联网
+        if cmd in _PKG_COMMANDS:
+            if cmd == "git":
+                if sub == "clean":
+                    return "delete"
+                if sub == "reset" and "--hard" in low_rest:
+                    return "system"
+                if sub in _GIT_NETWORK_SUB:
+                    return "network"
+                if sub == "remote" and any(t in ("add", "remove", "set-url", "rename")
+                                           for t in low_rest):
+                    return "network"
+                return None
+            if cmd == "dotnet":
+                if sub in ("build", "test", "publish", "pack", "restore", "clean"):
+                    return None
+                if sub == "run":
+                    return "code"
+                if sub in ("tool", "workload"):
+                    return "network"
+                return None
+            if sub in _PKG_READONLY_SUB:
+                return None
+            return "network"
+
+        # 外部解释器 / 任意代码
+        if cmd in _CODE_EXTERNAL:
+            if rest and all(t in _VERSION_FLAGS for t in low_rest):
+                return None
+            return "code"
+
+        # 只读外部命令
+        if cmd in _READONLY_EXTERNAL:
+            if cmd == "ipconfig" and any(
+                t in ("/release", "/renew", "/flushdns") for t in low_rest
+            ):
+                return "system"
+            if cmd == "route" and sub in ("add", "delete", "change"):
+                return "system"
+            return None
+
+        # 构建 / 文件 / 媒体类外部命令
+        if cmd in _BUILD_FILE_EXTERNAL:
+            if cmd == "robocopy" and any(
+                t in ("/mir", "/move", "/mov", "/purge", "/del") for t in low_rest
+            ):
+                return "delete"
+            if cmd in ("cargo", "go") and sub == "run":
+                return "code"
+            return None
+
+        # 明确的危险命令集合（完整 cmdlet 名/别名）
+        if cmd in _DELETE_CMDLETS:
+            return "delete"
+        if cmd in _SYSTEM_CMDLETS:
+            return "system"
+        if cmd in _NETWORK_CMDLETS:
+            return "network"
+        if cmd in _CODE_CMDLETS:
+            return "code"
+
+        # 写文件类（Set-Content / New-Item / Out-File / Copy-Item…）按“无风险”处理
+        if cmd in _WRITE_CMDLETS:
+            return None
+        if cmd in _READONLY_CMDLETS:
+            return None
+
+        # 前缀兜底：读类 cmdlet 不需要确认（Get-NetTCPConnection 等也能自动）
+        if cmd.startswith(_READONLY_PREFIXES):
+            return None
+        if cmd.startswith(_DELETE_PREFIXES):
+            return "delete"
+        if cmd.startswith(_CODE_PREFIXES):
+            return "code"
+        if cmd.startswith(_SYSTEM_PREFIXES):
+            return "system"
+        if cmd.startswith(_WRITE_PREFIXES):
+            return None
+
+        # 未知 cmdlet：保守询问，但常见读类已由前缀覆盖，实际很少触发
+        return "system"
+
+    @classmethod
+    def _scan_script_blocks(cls, command: str) -> Optional[str]:
+        """只扫描 `{ ... }` 脚本块中的高危命令，避免参数/字符串误报。"""
+        code = re.sub(r'"[^"]*"|\'[^\']*\'', "", command or "")
+        code = re.sub(r"(?m)#.*$", "", code)
+        found = set()
+        for block in re.findall(r"\{([^{}]*)\}", code):
+            for pattern, category in _SCRIPT_BLOCK_RULES:
+                if pattern.search(block):
+                    found.add(category)
+        for category in _CATEGORY_PRIORITY:
+            if category in found:
+                return category
+        return None
+
+    @classmethod
     def confirm_reason(cls, arguments: Dict[str, Any]) -> str:
         command = (arguments or {}).get("command", "")
         if not command or not command.strip():
@@ -241,41 +449,22 @@ class PowerShellTool(BaseTool):
         if cls()._check_blocked(command):
             return "blocked"
 
-        # 输出重定向 / tee 也是写文件
-        if re.search(r"(?<![0-9&\\-])>{1,2}(?![&>])", command):
-            return "write"
+        # 先看命令位置（每段管道/语句的第一个 cmdlet）
+        found = set()
+        for segment in cls._segments(command):
+            cat = cls._classify_segment(segment)
+            if cat:
+                found.add(cat)
 
-        cmds = cls._all_cmdlets(command)
-        if not cmds:
-            return "system"
+        # 再看脚本块内部（ForEach-Object { Remove-Item ... } 等）
+        block_cat = cls._scan_script_blocks(command)
+        if block_cat:
+            found.add(block_cat)
 
-        # 任何位置出现危险 cmdlet 都要确认（防止
-        # Get-ChildItem | ForEach-Object { Remove-Item $_ } 这类绕过）
-        low = command.lower()
-
-        def _contains(names) -> bool:
-            for n in names:
-                if len(n) < 2:
-                    continue
-                if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", low):
-                    return True
-            return False
-
-        if _contains(_NETWORK_CMDLETS) or any(c in _NETWORK_CMDLETS for c in cmds):
-            return "network"
-        if _contains(_DELETE_CMDLETS) or any(c in _DELETE_CMDLETS for c in cmds):
-            return "delete"
-        if _contains(_CODE_CMDLETS) or any(c in _CODE_CMDLETS for c in cmds):
-            return "code"
-        if _contains(_SYSTEM_CMDLETS) or any(c in _SYSTEM_CMDLETS for c in cmds):
-            return "system"
-        if _contains(_WRITE_CMDLETS) or any(c in _WRITE_CMDLETS for c in cmds):
-            return "write"
-
-        # 全为只读 cmdlet 才自动执行
-        if all(c in _READONLY_CMDLETS for c in cmds):
-            return "auto"
-        return "system"
+        for category in _CATEGORY_PRIORITY:
+            if category in found:
+                return category
+        return "auto"
 
     @classmethod
     def needs_user_confirm(cls, arguments: Dict[str, Any]) -> bool:

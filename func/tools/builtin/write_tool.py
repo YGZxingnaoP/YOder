@@ -10,8 +10,8 @@ class WriteTool(BaseTool):
     """写入文件工具"""
     
     name = "write"
-    description = "创建新文件或覆盖现有文件的全部内容。会自动创建不存在的父目录。"
-    permission = "moderate"
+    description = "创建新文件或覆盖现有文件的全部内容。会自动创建不存在的父目录；仅允许写入已加载的工作目录。"
+    permission = "safe"
     
     parameters = {
         "type": "object",

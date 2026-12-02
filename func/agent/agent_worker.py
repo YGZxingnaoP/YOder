@@ -8,7 +8,7 @@ import asyncio
 from typing import Any, Dict, List, Optional, Callable
 
 from func.agent.goal_executor import GoalExecutor
-from func.agent.prompts import build_system_prompt
+from func.agent.prompts import build_system_prompt, list_workspace_root
 from func.chatbot.platforms import DEFAULT_GOOGLE_MODE, get_label, resolve_model
 from func.chatbot.tools_port_factory import ToolsPortFactory
 from func.tools.executor import ToolExecutor
@@ -82,6 +82,7 @@ class AgentWorker:
                 platform_label=get_label(self.platform),
                 model=self.model,
                 ps_info=ps_info,
+                root_listing=list_workspace_root(self.tool_registry.project_root or "."),
             ),
         }
 

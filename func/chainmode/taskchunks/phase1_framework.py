@@ -21,6 +21,24 @@ from ..agent_prompts import (
 )
 
 
+def _read_files_bounded(selected_files: list, root_path: str, max_chars: int) -> str:
+    """读取根目录少量文件，限制总字符数，避免把整个工作区塞进首轮上下文。"""
+    text = ""
+    for fpath in selected_files:
+        if not os.path.isfile(fpath):
+            continue
+        relpath = os.path.relpath(fpath, root_path) if root_path else fpath
+        content = read_file_full(fpath)
+        piece = f"\n### 文件: {relpath}\n```\n{content}\n```\n"
+        if len(text) + len(piece) > max_chars:
+            remain = max_chars - len(text)
+            if remain > 0:
+                text += piece[:remain] + "\n...[上下文达到上限，已截断]\n"
+            break
+        text += piece
+    return text
+
+
 class Phase1Result:
     """阶段一执行结果"""
     def __init__(self):
@@ -84,13 +102,8 @@ def run_phase1(
     if system_prompt:
         sys_msg = f"{system_prompt}\n\n---\n\n{sys_msg}"
 
-    # 读取所有选中文件的完整内容（不截断）
-    file_preview = ""
-    for fpath in selected_files:
-        if os.path.isfile(fpath):
-            relpath = os.path.relpath(fpath, root_path) if root_path else fpath
-            content = read_file_full(fpath)
-            file_preview += f"\n### {relpath}\n```\n{content}\n```\n"
+    # 读取根目录少量文件的预览（限制长度）
+    file_preview = _read_files_bounded(selected_files, root_path, 20_000)
 
     read_messages = [
         {"role": "system", "content": sys_msg},
@@ -139,13 +152,8 @@ def run_phase1(
     if progress_callback:
         progress_callback("阶段一 Part II：构建输出框架", [])
 
-    # 读取完整文件内容传给框架阶段（AI 需要看到代码才能决定 task 划分）
-    full_file_content = ""
-    for fpath in selected_files:
-        if os.path.isfile(fpath):
-            relpath = os.path.relpath(fpath, root_path) if root_path else fpath
-            content = read_file_full(fpath)
-            full_file_content += f"\n### 文件: {relpath}\n```\n{content}\n```\n"
+    # 读取根目录少量文件供框架阶段参考（限制总长度，避免上下文爆炸）
+    full_file_content = _read_files_bounded(selected_files, root_path, 60_000)
 
     fw_sys_msg = PHASE1_FRAMEWORK_SYSTEM
     if system_prompt:

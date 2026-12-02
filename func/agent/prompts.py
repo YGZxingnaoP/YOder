@@ -6,6 +6,49 @@ prompts.py - 系统提示词构建
 编码、路径、Python 别名、编译工具链、ffmpeg）做专门说明。
 """
 from typing import List, Optional
+import os
+
+
+_SKIP_ROOT_NAMES = {
+    ".git", ".idea", ".vscode", ".venv", "venv", "env", "node_modules",
+    "__pycache__", "dist", "build", ".pytest_cache", ".pip_cache",
+    ".mypy_cache", ".ruff_cache", "records", "wallpapers", ".temp", "logs",
+}
+
+
+def list_workspace_root(root: str, max_entries: int = 30) -> str:
+    """只列出工作区顶层条目，供系统提示词提供最小定位信息。
+
+    不递归、不读文件内容；跳过依赖/缓存/运行时目录。
+    """
+    if not root or not os.path.isdir(root):
+        return ""
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return ""
+    entries.sort(key=lambda e: (not e.is_dir(), e.name.lower()))
+    lines: List[str] = []
+    skipped = 0
+    for entry in entries:
+        name = entry.name
+        if name in _SKIP_ROOT_NAMES or name.startswith("."):
+            skipped += 1
+            continue
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            is_dir = False
+        lines.append(f"- {name}{'/' if is_dir else ''}")
+        if len(lines) >= max_entries:
+            break
+    if not lines:
+        return ""
+    more = ""
+    total = len(entries) - skipped
+    if total > len(lines):
+        more = f"\n（仅列前 {len(lines)} 项，共 {total} 项；深入请用 glob/read/grep）"
+    return "\n".join(lines) + more
 
 
 WIN11_GUIDE = """\
@@ -78,6 +121,7 @@ def build_system_prompt(
     platform_label: str = "",
     model: str = "",
     ps_info: str = "",
+    root_listing: str = "",
 ) -> str:
     """构建标准模式的系统提示词。"""
     parts: List[str] = [
@@ -94,6 +138,13 @@ def build_system_prompt(
             "如果版本是 5.1（Desktop），不要使用 7+ 专属语法：&&、||、??、"
             "三元运算符、ForEach-Object -Parallel、-AsHashtable、-AsByteStream、"
             "$PSStyle、$IsWindows、Get-Error、Test-Json。需要顺序执行时用 ; 分隔。"
+        )
+
+    if root_listing:
+        parts.append(
+            "\n[工作区根目录（仅顶层）]\n"
+            f"{root_listing}\n"
+            "这里只提供顶层定位，不包含完整目录树；需要深入时用 glob/read/grep 按需探索。"
         )
 
     if loaded_folder:

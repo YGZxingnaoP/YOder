@@ -31,7 +31,7 @@ from func.chatbot.platforms import (
 )
 from func.chatbot.memory_manager import build_memory_context
 from func.agent.goal_executor import GoalExecutor
-from func.agent.prompts import build_system_prompt
+from func.agent.prompts import build_system_prompt, list_workspace_root
 from func.agent.context import prepare_messages, repair_tool_pairs
 from func.tools import runtime as tool_runtime
 from func.tools.executor import ToolExecutor
@@ -332,6 +332,7 @@ async def chat(request: ChatRequest):
                     platform_label=get_label(platform),
                     model=model,
                     ps_info=ps_info,
+                    root_listing=list_workspace_root(project_root),
                 ),
             }
 
@@ -428,19 +429,41 @@ async def chat(request: ChatRequest):
                 selected_files = []
                 root_path = loaded_folder or ""
                 if loaded_folder and os.path.isdir(loaded_folder):
-                    for dirpath, dirnames, filenames in os.walk(loaded_folder):
-                        dirnames[:] = [d for d in dirnames
-                                       if d.lower() not in {
-                                           '__pycache__', '.git', 'node_modules',
-                                           'env', 'venv', '.env', '.venv',
-                                           '.idea', 'dist', 'build', 'target',
-                                       }]
-                        for fname in filenames:
-                            selected_files.append(os.path.join(dirpath, fname))
-                            if len(selected_files) >= 300:
+                    # 只收集“工作区根目录”的少量文本文件，避免把整棵目录树/大文件塞进上下文。
+                    # 更深层文件交给后续按 task 读取，或由标准模式用 glob/read 探索。
+                    binary_exts = {
+                        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
+                        ".pdf", ".zip", ".7z", ".rar", ".exe", ".dll", ".so",
+                        ".mp3", ".mp4", ".wav", ".avi", ".mkv", ".woff", ".woff2",
+                        ".ttf", ".xlsx", ".docx", ".pptx", ".bin",
+                    }
+                    skip_names = {
+                        "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+                        "poetry.lock", "cargo.lock", "go.sum",
+                    }
+                    try:
+                        entries = sorted(
+                            os.scandir(loaded_folder),
+                            key=lambda e: (not e.is_file(), e.name.lower()),
+                        )
+                        for entry in entries:
+                            if not entry.is_file():
+                                continue
+                            name = entry.name
+                            if name.startswith(".") or name.lower() in skip_names:
+                                continue
+                            if os.path.splitext(name)[1].lower() in binary_exts:
+                                continue
+                            try:
+                                if entry.stat().st_size > 100 * 1024:
+                                    continue
+                            except OSError:
+                                continue
+                            selected_files.append(entry.path)
+                            if len(selected_files) >= 50:
                                 break
-                        if len(selected_files) >= 300:
-                            break
+                    except OSError:
+                        pass
 
                 legacy_holder = []
                 async for item in _run_legacy_chain(

@@ -93,17 +93,16 @@ class BaseTool(ABC):
         """
         执行前是否需要用户确认。
 
-        默认遵循 permission 分级：safe 自动执行，moderate/dangerous 需确认。
-        bash / powershell 等会覆盖此方法做更细粒度的命令分类。
+        默认只有 dangerous 工具需要确认；write/edit 等局限在已加载目录内的
+        文件操作直接执行（它们仍受路径白名单与敏感文件黑名单保护）。
+        bash / powershell 会覆盖此方法做命令级风险分类。
         """
-        return self.permission in ("moderate", "dangerous")
+        return self.permission == "dangerous"
 
     def confirm_reason(self, arguments: Dict[str, Any]) -> str:
         """确认弹窗使用的风险类别（供 risk.build_confirm_payload 展示）。"""
         if self.permission == "dangerous":
             return "system"
-        if self.name in ("write", "edit"):
-            return "write"
         return "other"
     
     def validate_arguments(self, arguments: Dict[str, Any]) -> bool:

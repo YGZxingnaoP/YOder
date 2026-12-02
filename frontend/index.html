@@ -34,11 +34,16 @@
                 <div id="messages"></div>
             </div>
             
-            <!-- TODOLIST显示区 -->
+            <!-- TODOLIST显示区（可点击标题栏收起/展开） -->
             <div id="todolist-panel" class="todolist-panel" style="display: none;">
-                <div class="panel-header">
+                <div class="panel-header" role="button" tabindex="0" aria-expanded="true"
+                     title="点击收起/展开任务列表">
                     <h3>任务列表</h3>
-                    <span id="todolist-progress">0/0</span>
+                    <div class="panel-header-right">
+                        <span id="todolist-progress">0/0</span>
+                        <button id="todolist-toggle" class="todolist-toggle" type="button"
+                                aria-expanded="true" title="收起任务列表">▾</button>
+                    </div>
                 </div>
                 <div id="todolist-items"></div>
             </div>

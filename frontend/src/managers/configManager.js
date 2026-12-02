@@ -12,13 +12,14 @@ export class ConfigManager {
 
     _fallbackPlatforms() {
         return [
-            { id: '阿里', label: '阿里通义千问', default_model: 'qwen-max', models: ['qwen-max', 'qwen-plus'], api_style: 'openai' },
-            { id: 'DeepSeek', label: 'DeepSeek', default_model: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'], api_style: 'openai' },
-            { id: '智谱', label: '智谱 GLM', default_model: 'glm-4-plus', models: ['glm-4-plus', 'glm-4-air'], api_style: 'openai' },
-            { id: 'Kimi', label: 'Kimi（月之暗面）', default_model: 'moonshot-v1-128k', models: ['moonshot-v1-128k'], api_style: 'openai' },
+            { id: '阿里', label: '阿里通义千问', default_model: 'qwen-max', models: ['qwen4-max', 'qwen-max', 'qwen-plus'], keywords: ['qwen', '通义'], api_style: 'openai' },
+            { id: 'DeepSeek', label: 'DeepSeek', default_model: 'deepseek-chat', models: ['deepseek-chat', 'deepseek-reasoner'], keywords: ['deepseek'], api_style: 'openai' },
+            { id: '智谱', label: '智谱 GLM', default_model: 'glm-4-plus', models: ['glm-4-plus', 'glm-4-air'], keywords: ['glm', 'chatglm'], api_style: 'openai' },
+            { id: 'Kimi', label: 'Kimi（月之暗面）', default_model: 'moonshot-v1-128k', models: ['moonshot-v1-128k'], keywords: ['moonshot', 'kimi'], api_style: 'openai' },
             {
                 id: 'Google', label: 'Google Gemini', default_model: 'gemini-4-argon',
                 models: ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.8-flash'],
+                keywords: ['gemini', 'gemma'],
                 api_style: 'gemini', native_gemini: true,
             },
         ];

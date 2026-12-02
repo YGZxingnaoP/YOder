@@ -276,17 +276,29 @@ export const toolboxMixin = {
         const panel = document.getElementById('todolist-panel');
         const itemsDiv = document.getElementById('todolist-items');
         const progressSpan = document.getElementById('todolist-progress');
-        
+
+        tasks = Array.isArray(tasks) ? tasks : [];
         if (tasks.length === 0) {
             panel.style.display = 'none';
             return;
         }
-        
+
         panel.style.display = 'block';
-        
+        this._bindTodolistToggle(panel);
+
+        // 尊重用户上次的收起状态；默认展开（内存优先，避免隐私模式下反复翻转）
+        if (typeof this._todolistCollapsed !== 'boolean') {
+            try {
+                this._todolistCollapsed = localStorage.getItem('todolistCollapsed') === '1';
+            } catch (_e) {
+                this._todolistCollapsed = false; // 隐私模式
+            }
+        }
+        this._applyTodolistCollapsed(panel, this._todolistCollapsed);
+
         const completed = tasks.filter(t => t.status === 'completed').length;
         progressSpan.textContent = `${completed}/${tasks.length}`;
-        
+
         itemsDiv.innerHTML = tasks.map(task => `
             <div class="todolist-item ${this.escapeAttr(task.status || '')}">
                 <div class="status-icon"></div>
@@ -296,5 +308,65 @@ export const toolboxMixin = {
                 </div>
             </div>
         `).join('');
+    },
+
+    _bindTodolistToggle(panel) {
+        if (!panel || panel._todolistToggleBound) return;
+        const header = panel.querySelector('.panel-header');
+        const toggle = () => this.toggleTodolist();
+
+        if (header) {
+            header.addEventListener('click', (e) => {
+                // 按钮自己处理，避免一次点击切换两次
+                if (e.target.closest('.todolist-toggle')) return;
+                toggle();
+            });
+            header.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    toggle();
+                }
+            });
+        }
+
+        const btn = panel.querySelector('#todolist-toggle');
+        if (btn) {
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                toggle();
+            });
+        }
+        panel._todolistToggleBound = true;
+    },
+
+    toggleTodolist() {
+        const panel = document.getElementById('todolist-panel');
+        if (!panel) return;
+        const collapsed = !panel.classList.contains('collapsed');
+        this._todolistCollapsed = collapsed;
+        this._applyTodolistCollapsed(panel, collapsed);
+        try {
+            localStorage.setItem('todolistCollapsed', collapsed ? '1' : '0');
+        } catch (_e) { /* 隐私模式 */ }
+    },
+
+    _applyTodolistCollapsed(panel, collapsed) {
+        if (!panel) return;
+        const isCollapsed = !!collapsed;
+        panel.classList.toggle('collapsed', isCollapsed);
+
+        const header = panel.querySelector('.panel-header');
+        if (header) {
+            header.setAttribute('aria-expanded', String(!isCollapsed));
+            header.title = isCollapsed ? '点击展开任务列表' : '点击收起任务列表';
+        }
+
+        const btn = panel.querySelector('#todolist-toggle');
+        if (btn) {
+            btn.textContent = isCollapsed ? '▸' : '▾';
+            btn.setAttribute('aria-expanded', String(!isCollapsed));
+            btn.title = isCollapsed ? '展开任务列表' : '收起任务列表';
+        }
     }
 };
