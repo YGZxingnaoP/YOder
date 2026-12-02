@@ -231,7 +231,7 @@ AI 的思考过程（reasoning/thinking）以**可折叠面板**形式实时展�
 | glob | 文件搜索 | `**` 递归匹配 |
 | grep | 内容搜索 | 正则表达式 |
 | bash | cmd 命令 | 白名单 + 风险分级确认（Windows cmd.exe） |
-| powershell | PowerShell 命令 | 只读与写文件自动执行；删除/系统/联网/执行代码才确认 |
+| powershell | PowerShell 命令 | 黑名单：普通查询/写文件/脚本自动；删除/系统/联网/内联脚本才确认 |
 | web_search | 联网搜索 | 必应(Bing CN) 搜索 |
 | web_browse | 网页浏览 | trafilatura 正文提取 |
 | selenium_browse | 动态网页浏览 | 支持 JS 渲染页面 |
@@ -254,7 +254,8 @@ AI 的思考过程（reasoning/thinking）以**可折叠面板**形式实时展�
   redis-cli / docker / kubectl / helm
 - **网络**：curl / wget / ssh / scp / sftp / ping / tracert / nslookup / netstat
 
-> 不在白名单内的命令会被拒绝；如需执行，请在 UI 中手动确认或扩展白名单。
+> bash 工具仍保留白名单（不在白名单内会拒绝）；powershell 采用**黑名单**：
+> 只有命中危险规则才确认，其余普通命令默认自动执行。
 
 ### 权限与确认
 
@@ -263,13 +264,16 @@ AI 的思考过程（reasoning/thinking）以**可折叠面板**形式实时展�
 - `safe`：自动执行。read / glob / grep / **write / edit** / todolist / 网页工具都属于这一档；
   write / edit 仍受“已加载工作目录”限制和敏感路径黑名单保护，但**不再弹确认框**。
 - `moderate`：预留档位，当前没有工具使用。
-- `dangerous`：只有真正有外部副作用或系统风险的操作才确认，主要是
-  bash / powershell 的删除、下载、安装、执行代码、系统修改等。
-- bash / powershell 在 dangerous 内部再做命令级细分：只读命令（`dir`、`git status`、
-  `Get-ChildItem`、`pip list`、`Get-NetTCPConnection` 等）自动执行；
-  PowerShell 的 `Set-Content`/`New-Item`/`Copy-Item`/输出重定向，以及 bash 的
-  `echo > file`、解压、ffmpeg 输出等普通文件操作也自动执行；
-  只有删除、系统修改、联网下载/安装、执行代码才弹窗。
+- `dangerous`：只有命中黑名单的操作才确认，主要是
+  bash / powershell 的删除、系统修改、联网下载/安装、内联脚本/嵌套 shell。
+- **黑名单模式**：PowerShell 中 `Get-*`、`Test-*`、`git status`、`pip list`、
+  `npm run build`、`java -cp ...`、`python script.py`、`Set-Content`、`New-Item`、
+  输出重定向、`docker ps`、`kubectl get` 等默认自动执行，不再逐条询问。
+  只有 `Remove-Item`、`Stop-Service`、`Set-ExecutionPolicy`、`git clone`、
+  `pip install`、`Invoke-WebRequest`、`Invoke-Expression`、`python -c`、`cmd /c` 等
+  真正有副作用的命令才弹窗。
+- bash 中 `echo > file`、解压、ffmpeg 输出、`npm run build` 等普通文件/构建操作也自动执行；
+  `convert C: /fs:ntfs` 因可能转换磁盘文件系统仍保留确认。
 
 可在「🔧 工具箱」中开关各工具。
 

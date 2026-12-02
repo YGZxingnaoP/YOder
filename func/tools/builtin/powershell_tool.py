@@ -26,6 +26,8 @@ _READONLY_CMDLETS = {
     "get-ciminstance", "gcim", "get-wmiobject", "gwmi", "get-acl",
     "get-filehash", "get-childitem", "get-module", "get-variable",
     "get-alias", "get-drive", "get-psdrive", "get-history", "get-host",
+    "import-csv", "import-clixml", "import-powershelldatafile",
+    "convertfrom-csv", "convertfrom-json",
     "select-string", "sls", "select-object", "select", "where-object",
     "where", "sort-object", "sort", "measure-object", "measure",
     "format-table", "ft", "format-list", "fl", "format-wide", "fw",
@@ -110,14 +112,37 @@ _CODE_EXTERNAL = {
     "python", "python3", "py", "node", "deno", "java", "cmd", "powershell",
     "pwsh", "cscript", "wscript", "mshta", "rundll32", "regsvr32", "bash", "sh",
 }
-_VERSION_FLAGS = {"-v", "-V", "--version", "-h", "--help", "/?", "version"}
+_VERSION_FLAGS = {"-v", "-V", "-version", "--version", "-h", "--help", "-help", "/?", "version"}
+_REDIRECT_TOKEN = re.compile(r"^(?:\d?>+|\d?<+|\d?>&\d+|&\d+)$")
+
+
+def _version_only(rest: List[str]) -> bool:
+    """判断参数是否只是版本/帮助查询（忽略 2>&1 等重定向）。"""
+    meaningful = [t for t in rest if not _REDIRECT_TOKEN.match(t)]
+    return bool(meaningful) and all(t in _VERSION_FLAGS for t in meaningful)
 
 # 只读外部命令（不是 cmdlet，但也常被 AI 调用）
 _READONLY_EXTERNAL = {
     "whoami", "hostname", "ver", "systeminfo", "ipconfig", "ping", "tracert",
     "tracert6", "pathping", "nslookup", "netstat", "getmac", "arp", "route",
     "tasklist", "quser", "query", "gpresult", "klist", "openfiles",
-    "driverquery", "where", "date", "time",
+    "driverquery", "where", "date", "time", "findstr", "type", "cls",
+    "chcp", "title", "timeout", "pause", "exit", "echo", "set", "path",
+    "assoc", "ftype", "code", "explorer", "notepad", "msedge", "chrome",
+    "firefox", "winword", "excel",
+}
+_CONTAINER_CLI = {
+    "docker": {"ps", "images", "logs", "inspect", "info", "version", "stats",
+               "top", "port", "history", "events", "diff", "search", "ls",
+               "list", "get", "describe", "show", "config", "env"},
+    "podman": {"ps", "images", "logs", "inspect", "info", "version", "stats",
+               "top", "port", "history", "events", "diff", "search", "ls",
+               "list", "get", "describe", "show", "config", "env"},
+    "kubectl": {"get", "describe", "logs", "version", "config", "explain",
+                "api-resources", "api-versions", "cluster-info", "top",
+                "events", "auth"},
+    "helm": {"list", "ls", "status", "show", "get", "history", "version",
+             "env", "search"},
 }
 
 # 构建/文件/媒体类外部命令：按普通操作自动执行
@@ -163,9 +188,8 @@ _SCRIPT_BLOCK_RULES = [
                 r"sc\.exe|reg\.exe|net\.exe)(?![\w-])", re.I),
      "system"),
     (re.compile(r"(?<![\w$-])(?:invoke-expression|iex|start-process|start-job|"
-                r"invoke-command|add-type|new-object|python3?|py|node|deno|"
-                r"java|cmd|powershell|pwsh|mshta|rundll32|regsvr32|cscript|wscript)"
-                r"(?![\w-])", re.I),
+                r"invoke-command|add-type|new-object|cmd|powershell|pwsh|mshta|"
+                r"rundll32|regsvr32|cscript|wscript)(?![\w-])", re.I),
      "code"),
     (re.compile(r"(?<![\w$-])(?:invoke-webrequest|iwr|invoke-restmethod|irm|"
                 r"start-bitstransfer|curl|wget|ssh|scp|sftp|ftp|tftp|nc|telnet)"
@@ -252,8 +276,9 @@ class PowerShellTool(BaseTool):
     name = "powershell"
     description = (
         "执行 Windows PowerShell 命令（Get-ChildItem / Select-String / Remove-Item 等）。"
-        "优先使用 PowerShell 7+（pwsh），未安装则使用 Windows 自带的 PowerShell 5.1；"
-        "只读 cmdlet 自动执行；删除、写文件、系统修改、下载、执行脚本等会先请求用户确认并展示风险。"
+        "优先使用 PowerShell 7+（pwsh），未安装则使用 Windows 自带的 PowerShell 5.1。"
+        "采用黑名单：普通查询、文件写入、脚本/构建（python script.py、java -cp、npm run build）自动执行；"
+        "只有删除、系统修改、联网下载/安装、内联脚本（python -c / cmd /c / Invoke-Expression）才请求确认。"
         "不要用它执行 cmd 语法（dir /b、findstr 等请用 bash 工具）。"
     )
     permission = "dangerous"
@@ -346,6 +371,8 @@ class PowerShellTool(BaseTool):
 
         # 包管理 / VCS：按子命令区分只读与联网
         if cmd in _PKG_COMMANDS:
+            if _version_only(low_rest):
+                return None
             if cmd == "git":
                 if sub == "clean":
                     return "delete"
@@ -365,15 +392,26 @@ class PowerShellTool(BaseTool):
                 if sub in ("tool", "workload"):
                     return "network"
                 return None
+            if cmd in ("npm", "pnpm", "yarn", "bun") and sub in ("run", "test", "start"):
+                return None
             if sub in _PKG_READONLY_SUB:
                 return None
             return "network"
 
-        # 外部解释器 / 任意代码
+        # 外部解释器：只有“内联代码”才确认，普通脚本/程序直接执行
         if cmd in _CODE_EXTERNAL:
-            if rest and all(t in _VERSION_FLAGS for t in low_rest):
+            if cmd in ("python", "python3", "py", "node", "deno"):
+                if any(t in ("-c", "--command", "-e", "--eval") for t in low_rest):
+                    return "code"
                 return None
-            return "code"
+            if cmd in ("powershell", "pwsh", "cmd"):
+                if any(t in ("-c", "-command", "/c", "-encodedcommand") for t in low_rest):
+                    return "code"
+                return None
+            if cmd in ("mshta", "rundll32", "regsvr32", "cscript", "wscript"):
+                return "code"
+            # java / bash / sh 等：普通程序启动，按黑名单逻辑直接放行
+            return None
 
         # 只读外部命令
         if cmd in _READONLY_EXTERNAL:
@@ -394,6 +432,12 @@ class PowerShellTool(BaseTool):
             if cmd in ("cargo", "go") and sub == "run":
                 return "code"
             return None
+
+        # 容器 / 编排：只读子命令自动
+        if cmd in _CONTAINER_CLI:
+            if sub in _CONTAINER_CLI[cmd]:
+                return None
+            return "system"
 
         # 明确的危险命令集合（完整 cmdlet 名/别名）
         if cmd in _DELETE_CMDLETS:
@@ -423,8 +467,8 @@ class PowerShellTool(BaseTool):
         if cmd.startswith(_WRITE_PREFIXES):
             return None
 
-        # 未知 cmdlet：保守询问，但常见读类已由前缀覆盖，实际很少触发
-        return "system"
+        # 未知 cmdlet：黑名单模式默认放行；危险前缀已在上面拦截
+        return None
 
     @classmethod
     def _scan_script_blocks(cls, command: str) -> Optional[str]:

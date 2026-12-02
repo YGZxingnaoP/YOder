@@ -58,9 +58,10 @@ AI 执行工具时，右侧「工具记录」会实时更新，点击卡片可�
 
 - **read / glob / grep / write / edit / todolist / 网页工具**：直接执行，不弹确认框。
   write / edit 仍只能操作“已加载文件夹”内的文件，并禁止 `config/`、`.env`、`.git/` 等敏感路径。
-- **bash / powershell**：只读/常规命令直接执行；PowerShell 的 `Set-Content`、`New-Item`、
-  `Copy-Item`、输出重定向等文件写入也直接执行。只有删除、下载/安装、执行代码、
-  系统修改等真正有风险的操作才弹确认框。
+- **bash / powershell**：采用**黑名单**，默认自动执行；只有删除、下载/安装、系统修改、
+  内联脚本（`python -c`、`cmd /c` 等）才弹确认框。
+  PowerShell 的 `Set-Content`、`New-Item`、`Copy-Item`、输出重定向、
+  普通脚本（`python script.py`、`java -cp ...`）和构建命令（`npm run build`）都直接执行。
 
 高风险操作触发确认时，会显示：
 

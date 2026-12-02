@@ -324,7 +324,9 @@ def analyze_command(command: str, shell: str = "cmd",
     if shell == "powershell":
         details.append("执行环境：Windows PowerShell（语法与 cmd 不同，已自动适配）")
 
-    targets = _paths(command.split())
+    targets = _paths([
+        m.group(0) for m in _TOKEN_RE.finditer(command) if not m.group(0).isspace()
+    ])
     urls = _urls(command)
 
     return {

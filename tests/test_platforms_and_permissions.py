@@ -89,11 +89,16 @@ def test_bash_confirmation_categories():
         "git clone https://github.com/a/b": "network",
         "pip install requests": "package",
         "winget install Git.Git": "package",
-        "npm run build": "package",
+        "npm run build": "auto",
         "shutdown /s /t 0": "system",
         "taskkill /F /IM notepad.exe": "system",
         "reg add HKCU\\Software\\X /v Y /d 1": "system",
         "python -c \"print(1)\"": "code",
+        "node -e \"console.log(1)\"": "code",
+        "python scripts/build.py": "auto",
+        "node scripts/app.js": "auto",
+        "java -cp a.jar Main": "auto",
+        "java -jar app.jar": "auto",
         "powershell -Command Get-ChildItem": "code",
         "echo hi > out.txt": "auto",
         "tar -xf a.tar": "auto",
@@ -138,6 +143,18 @@ def test_powershell_confirmation_and_blocks():
         "gcc --version",
         "ffmpeg -version",
         "robocopy a b /E",
+        '& java -version 2>&1',
+        'Get-ChildItem "C:\\Program Files\\Java\\latest" | Select-Object Name; '
+        'Get-ChildItem "C:\\Program Files\\Java" -ErrorAction SilentlyContinue | Select-Object Name; '
+        '& java -version 2>&1',
+        "pip --version",
+        "npm -v",
+        "node --version 2>&1",
+        "java -XshowSettings:properties -version 2>&1",
+        "docker ps",
+        "kubectl get pods",
+        "code .",
+        "explorer .",
     ]
     for cmd in auto:
         assert PowerShellTool.confirm_reason({"command": cmd}) == "auto", cmd
@@ -171,9 +188,15 @@ def test_powershell_confirmation_and_blocks():
     ) == "system"
     assert PowerShellTool.confirm_reason(
         {"command": "python scripts/build.py"}
-    ) == "code"
+    ) == "auto"
     assert PowerShellTool.confirm_reason(
         {"command": "ForEach-Object { python scripts/build.py }"}
+    ) == "auto"
+    assert PowerShellTool.confirm_reason(
+        {"command": "python -c \"print(1)\""}
+    ) == "code"
+    assert PowerShellTool.confirm_reason(
+        {"command": "cmd /c del x"}
     ) == "code"
     assert PowerShellTool.confirm_reason(
         {"command": "Clear-Disk -Number 1"}
@@ -197,6 +220,12 @@ def test_risk_payload_highlights_delete():
     cmd = analyze_command("curl https://x/y -o y", category="network")
     assert any("https://x/y" in u for u in cmd["urls"])
     assert cmd["level"] == "warn"
+
+    # 引号内带空格的路径不应被拆成多个“涉及路径”
+    info = analyze_command(
+        'Get-ChildItem "C:\\Program Files\\Java"', category="other"
+    )
+    assert any("Program Files\\Java" in t for t in info["targets"])
 
 
 def test_powershell_51_guard(monkeypatch):

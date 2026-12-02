@@ -384,13 +384,14 @@ class BashTool(BaseTool):
                         return "delete" if danger_sub == "clean" else "system"
                 continue
 
-            # 3) 包管理（只读查询自动）
+            # 3) 包管理（只读查询 / 常规 run/test 自动）
             if name in cls.CONFIRM_PKG:
                 if name == "dotnet" and sub in ("build", "test", "publish", "pack", "restore"):
                     continue
-                if name in ("go", "cargo") and sub in ("build", "test", "check", "run", "bench"):
-                    if sub != "run":
-                        continue
+                if name in ("go", "cargo") and sub in ("build", "test", "check", "bench"):
+                    continue
+                if name in ("npm", "pnpm", "yarn", "bun") and sub in ("run", "test", "start"):
+                    continue
                 if sub in _PKG_READONLY_SUBCMDS and not any(
                     t.startswith("-") and t not in ("--version", "-v") for t in rest_low[1:]
                 ):
@@ -456,12 +457,24 @@ class BashTool(BaseTool):
                 # 目标覆盖是常规开发操作，保持自动；删除/镜像才确认
                 continue
 
-            # 7) 执行任意代码
+            # 7) 执行任意代码：普通脚本/程序自动，内联代码/嵌套 shell 才确认
             if name in cls.CONFIRM_CODE:
                 if rest and all(t in cls.CODE_READONLY_FLAGS for t in rest_low):
                     continue
-                if name == "java" and rest_low and rest_low[0] in ("-version", "--version", "-help", "--help", "-h"):
+                if name in ("python", "python3", "py", "node", "deno"):
+                    if any(t in ("-c", "--command", "-e", "--eval") for t in rest_low):
+                        return "code"
                     continue
+                if name == "java":
+                    # java -version / -jar / -cp 都是普通程序启动
+                    continue
+                if name in ("powershell", "pwsh", "cmd"):
+                    if any(t.startswith(("-command", "-c", "-encodedcommand", "/c"))
+                           for t in rest_low):
+                        return "code"
+                    continue
+                if name == "start":
+                    return "code"
                 return "code"
 
             # 8) 长编解码 / 图片处理
