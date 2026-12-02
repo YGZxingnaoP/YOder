@@ -22,26 +22,26 @@ def test_platform_registry_has_gemini4():
     assert "Google" in PLATFORMS
     google = PLATFORMS["Google"]
     assert google["default_model"] == "gemini-4-argon"
-    assert "gemini-4-carbon" in google["models"]
     assert google["api_style"] == "gemini"
     assert get_base_url("Google") == "https://generativelanguage.googleapis.com/v1beta"
     assert get_base_url("Google", "openai").endswith("/openai/")
 
     pub = {p["id"]: p for p in public_platforms()}
     assert pub["Google"]["native_gemini"] is True
-    assert "gemini-4-argon" in pub["Google"]["models"]
-    assert "qwen" in pub["阿里"]["keywords"]
-    assert "qwen4-max" in pub["阿里"]["models"]
+    # 不维护模型名单：API/UI 都拿到空列表
+    assert pub["Google"]["models"] == []
+    assert pub["阿里"]["models"] == []
+    assert pub["阿里"]["keywords"] == []
 
 
-def test_resolve_model_keeps_google_and_fixes_mismatch():
+def test_resolve_model_is_free_form():
+    # 模型名原样保留，不按“平台关键词”或内置名单纠正
     assert resolve_model("Google", "gemini-4-carbon") == "gemini-4-carbon"
-    assert resolve_model("Google", "gemini-3.8-flash") == "gemini-3.8-flash"
-    assert resolve_model("Google", "gemini-4") == "gemini-4-argon"
-    assert resolve_model("Google", "qwen-max") == "gemini-4-argon"
+    assert resolve_model("Google", "gemini-4") == "gemini-4"
+    assert resolve_model("Google", "qwen-max") == "qwen-max"
     assert resolve_model("Google", "") == "gemini-4-argon"
-    assert resolve_model("阿里", "deepseek-chat") == "qwen-max"
-    assert resolve_model("阿里", "gemini-4") == "qwen-max"
+    assert resolve_model("阿里", "deepseek-chat") == "deepseek-chat"
+    assert resolve_model("阿里", "gemini-4") == "gemini-4"
     assert resolve_model("阿里", "qwen4-max") == "qwen4-max"
     assert resolve_model("阿里", "qwen4.5-plus") == "qwen4.5-plus"
     assert resolve_model("阿里", "my-custom-model") == "my-custom-model"
@@ -288,18 +288,18 @@ def test_config_save_preserves_unsubmitted_keys_and_alias(monkeypatch):
     })
     monkeypatch.setattr(config_routes, "save_config_dict", lambda data: saved.update(data))
 
-    # 只提交 Google 的 Key 与简写模型名
+    # 只提交 Google 的 Key 与自定义模型名：必须原样保留
     cfg = ConfigModel(platform="Google", model="gemini-4",
                       api_keys={"Google": "AIza-test"})
     asyncio.run(config_routes.save_config(cfg))
 
-    assert saved["model"] == "gemini-4-argon"
+    assert saved["model"] == "gemini-4"
     assert saved["api_keys"]["Google"] == "AIza-test"
     assert saved["api_keys"]["DeepSeek"] == "sk-keep"
     assert saved["api_keys"]["阿里"] == "sk-qwen"
     assert saved["google_api_mode"] == "native"
 
-    # 阿里平台下 qwen4-max 这类“包含本平台关键词但不在建议列表”的模型必须保留
+    # 任意自定义模型名都必须原样保留
     saved.clear()
     cfg2 = ConfigModel(platform="阿里", model="qwen4-max",
                        api_keys={"阿里": "sk-qwen"})

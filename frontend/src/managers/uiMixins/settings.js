@@ -42,16 +42,12 @@ export const settingsMixin = {
     _platforms() {
         const list = this.configManager?.platforms || [];
         return list.length ? list : [
-            { id: '阿里', label: '阿里通义千问', default_model: 'qwen-max', models: ['qwen-max'] },
-            { id: 'Google', label: 'Google Gemini', default_model: 'gemini-4-argon', models: ['gemini-4-argon'], native_gemini: true },
+            { id: '阿里', label: '阿里通义千问', default_model: 'qwen-max' },
+            { id: 'Google', label: 'Google Gemini', default_model: 'gemini-4-argon', native_gemini: true },
         ];
     },
 
-    _modelDatalist(id, models) {
-        const options = (models || []).map(m =>
-            `<option value="${this.escapeAttr(m)}"></option>`).join('');
-        return `<datalist id="${id}">${options}</datalist>`;
-    },
+    // 不再维护模型名单：输入框自由填写，只有留空时才用平台默认模型
 
     // ═══════════════════════════════════════════
     // 全局设置
@@ -85,7 +81,7 @@ export const settingsMixin = {
                     <select id="global-platform-select">
                         ${platforms.map(p => `<option value="${this.escapeAttr(p.id)}" ${p.id === currentPlatform ? 'selected' : ''}>${this.escapeHtml(p.label)}</option>`).join('')}
                     </select>
-                    <small>Google 平台默认使用原生 Gemini API，优先适配 Gemini 4（gemini-4-argon / carbon / hydrogen）。</small>
+                    <small>Google 平台默认使用原生 Gemini API，也可切换 OpenAI 兼容端点。</small>
                 </div>
                 ${apiKeysHtml}
                 <div class="form-group" id="google-mode-group" style="${currentPlatform === 'Google' ? '' : 'display:none;'}">
@@ -98,11 +94,10 @@ export const settingsMixin = {
                 </div>
                 <div class="form-group">
                     <label>模型</label>
-                    <input type="text" id="global-model-input" list="global-model-list"
+                    <input type="text" id="global-model-input"
                            value="${this.escapeAttr(this.configManager.get('model') || '')}"
-                           placeholder="${this.escapeAttr(current?.default_model ? '如 ' + current.default_model : 'qwen-max / gemini-4-argon')}">
-                    ${this._modelDatalist('global-model-list', current?.models || [])}
-                    <small>可从下拉建议中选择，也可手填自定义模型名。</small>
+                           placeholder="${this.escapeAttr(current?.default_model ? '留空使用默认: ' + current.default_model : '填写模型 ID')}">
+                    <small>模型名自由填写；程序不维护模型名单，也不按模型名判断视觉能力。</small>
                 </div>
                 <div class="form-group">
                     <label>Max Tokens</label>
@@ -151,7 +146,6 @@ export const settingsMixin = {
     bindGlobalSettingsEvents() {
         const platformSelect = document.getElementById('global-platform-select');
         const modelInput = document.getElementById('global-model-input');
-        const modelList = document.getElementById('global-model-list');
         const googleGroup = document.getElementById('google-mode-group');
 
         const refreshPlatformUi = () => {
@@ -168,38 +162,9 @@ export const settingsMixin = {
             if (googleGroup) googleGroup.style.display = p === 'Google' ? '' : 'none';
 
             const platform = this.configManager.getPlatform(p);
-            if (modelList && platform) {
-                modelList.innerHTML = (platform.models || [])
-                    .map(m => `<option value="${this.escapeAttr(m)}"></option>`).join('');
-            }
-            // 切换平台时只纠正“明显属于其它平台”的模型，不能覆盖本平台的自定义模型。
-            // 例如阿里平台下的 qwen4-max 虽然不在建议列表里，但包含 qwen 关键词，
-            // 必须保留；否则用户永远存不进自定义模型。
-            if (platform && modelInput) {
-                const cur = modelInput.value.trim().toLowerCase();
-                const fallbackKeywords = {
-                    '阿里': ['qwen', '通义'],
-                    'DeepSeek': ['deepseek'],
-                    '智谱': ['glm', 'chatglm'],
-                    'Kimi': ['moonshot', 'kimi'],
-                    'Google': ['gemini', 'gemma'],
-                };
-                const keywordsOf = (p) => (
-                    Array.isArray(p.keywords) && p.keywords.length
-                        ? p.keywords : (fallbackKeywords[p.id] || [])
-                ).map(k => String(k).toLowerCase());
-
-                const ownKeywords = keywordsOf(platform);
-                const otherKeywords = this._platforms()
-                    .filter(p => p.id !== platform.id)
-                    .flatMap(keywordsOf);
-
-                const matchesOwn = ownKeywords.some(k => k && cur.includes(k));
-                const matchesOther = otherKeywords.some(k => k && cur.includes(k));
-
-                if (!cur || (matchesOther && !matchesOwn)) {
-                    modelInput.value = platform.default_model || '';
-                }
+            // 不再覆盖用户模型；仅当输入框为空时填入平台默认值作为回退
+            if (platform && modelInput && !modelInput.value.trim()) {
+                modelInput.value = platform.default_model || '';
             }
         };
 
@@ -299,10 +264,10 @@ export const settingsMixin = {
                     </div>
                     <div class="form-group">
                         <label>模型</label>
-                        <input type="text" id="chat-model-input" list="chat-model-list"
+                        <input type="text" id="chat-model-input"
                                value="${this.escapeAttr(this.configManager.get('model') || '')}"
-                               placeholder="${this.escapeAttr(curPlatformCfg?.default_model || '')}">
-                        ${this._modelDatalist('chat-model-list', curPlatformCfg?.models || [])}
+                               placeholder="${this.escapeAttr(curPlatformCfg?.default_model || '填写模型 ID')}">
+                        <small>模型名自由填写；留空则使用平台默认模型。</small>
                     </div>
                     <div class="form-group">
                         <label>Max Tokens</label>
@@ -342,16 +307,10 @@ export const settingsMixin = {
         const perConfigSection = document.getElementById('chat-per-config-section');
         const platformSelect = document.getElementById('chat-platform-select');
         const modelInput = document.getElementById('chat-model-input');
-        const modelList = document.getElementById('chat-model-list');
 
-        const refreshChatPlatformUi = () => {
-            const platform = this.configManager.getPlatform(platformSelect?.value);
-            if (modelList && platform) {
-                modelList.innerHTML = (platform.models || [])
-                    .map(m => `<option value="${this.escapeAttr(m)}"></option>`).join('');
-            }
-        };
-        if (platformSelect) platformSelect.addEventListener('change', refreshChatPlatformUi);
+        if (platformSelect) platformSelect.addEventListener('change', () => {
+            // 不按平台覆盖用户填写的模型名
+        });
 
         if (chatId) {
             try {
@@ -373,7 +332,6 @@ export const settingsMixin = {
                     }
                     if (chatConfig.thinking_level) document.getElementById('chat-thinking-level').value = chatConfig.thinking_level;
                     if (chatConfig.agent_mode) document.getElementById('chat-agent-mode').value = chatConfig.agent_mode;
-                    refreshChatPlatformUi();
                 }
 
                 // 系统提示词独立于“独立模型”开关，始终回填
@@ -388,7 +346,6 @@ export const settingsMixin = {
         if (perConfigCheckbox) {
             perConfigCheckbox.addEventListener('change', () => {
                 perConfigSection.style.display = perConfigCheckbox.checked ? 'block' : 'none';
-                if (perConfigCheckbox.checked) refreshChatPlatformUi();
             });
         }
 

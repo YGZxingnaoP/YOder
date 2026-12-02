@@ -88,6 +88,9 @@ class ReadTool(BaseTool):
         
         # 3. 扩展名验证
         ext = os.path.splitext(abs_path)[1].lower()
+        image_exts = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico"}
+        if ext in image_exts:
+            return "错误: 不支持通过 read 读取图片，请使用 view_image 工具查看图片内容"
         if ext not in self.ALLOWED_EXTENSIONS:
             return f"错误: 不支持读取 {ext} 类型文件,仅支持代码和文本文件"
         

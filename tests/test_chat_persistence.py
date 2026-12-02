@@ -123,3 +123,83 @@ def test_chat_keeps_trimmed_history_on_disk(monkeypatch):
         assert saved[-1]["role"] == "assistant" and saved[-1]["content"] == "全部完成"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+class CapturePort:
+    def __init__(self):
+        self.messages = None
+
+    def chat_with_tools(self, messages, tools, callback=None, **kwargs):
+        self.messages = messages
+        if callback:
+            callback("content", "看到了")
+        return {
+            "content": "看到了",
+            "thinking": "",
+            "tool_calls": [],
+            "finish_reason": "stop",
+            "provider_extra": {},
+        }
+
+
+def test_chat_sends_image_as_multimodal_block(monkeypatch):
+    tmp = tempfile.mkdtemp(prefix="yoder_vision_chat_test_")
+    chat_id = "test_vision_chat"
+    os.makedirs(os.path.join(tmp, "records", chat_id), exist_ok=True)
+    with open(os.path.join(tmp, "records", chat_id, "chat.json"), "w",
+              encoding="utf-8") as f:
+        json.dump([], f)
+
+    monkeypatch.setattr(chat_routes, "BASE_DIR", tmp, raising=False)
+    monkeypatch.setattr(chat_routes, "get_config_dict", lambda: {
+        "platform": "DeepSeek",
+        "model": "any-vision-model",
+        "api_keys": {"DeepSeek": "test-key"},
+        "max_tokens": 4096,
+        "temperature": 0.7,
+        "thinking_level": "high",
+        "memory_rounds": 50,
+        "legacy_chain": False,
+        "tools_enabled": True,
+        "google_api_mode": "native",
+    })
+    port = CapturePort()
+    monkeypatch.setattr(
+        chat_routes.ToolsPortFactory, "create",
+        staticmethod(lambda **kwargs: port),
+    )
+
+    try:
+        with TestClient(app) as client:
+            resp = client.post("/api/chat", json={
+                "chat_id": chat_id,
+                "message": "看这张图",
+                "tools_enabled": True,
+                "disabled_tools": [],
+                "loaded_folder": "",
+                "files": [{
+                    "name": "shot.png",
+                    "size": 4,
+                    "kind": "image",
+                    "mime": "image/png",
+                    "content": "",
+                    "data_url": "data:image/png;base64,AAAA",
+                }],
+            })
+            assert resp.status_code == 200
+            assert "看到了" in resp.text
+
+        # 发给模型的 user content 必须是多模态块
+        last_user = [m for m in port.messages if m.get("role") == "user"][-1]
+        assert isinstance(last_user["content"], list)
+        assert any(b.get("type") == "image_url" for b in last_user["content"])
+
+        # 历史落盘不保存 base64，只保留图片元数据
+        with open(os.path.join(tmp, "records", chat_id, "chat.json"),
+                  "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        user = [m for m in saved if m.get("role") == "user"][-1]
+        assert user["files_full"][0]["kind"] == "image"
+        assert "data_url" not in user["files_full"][0]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

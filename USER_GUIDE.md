@@ -29,16 +29,15 @@
 
 1. 选择平台：Google Gemini / 阿里通义 / DeepSeek / 智谱 GLM / Kimi。
 2. 填写对应 API Key（切换平台时只会高亮当前平台的输入框，其它 Key 会保留）。
-3. 选择或手填模型。Google 建议：
-   - `gemini-4-argon`：默认，速度与推理平衡
-   - `gemini-4-carbon`：更难的任务、更深推理
-   - `gemini-4-hydrogen`：更快、更省
-   - 简写 `gemini-4` 会自动变成 `gemini-4-argon`
+3. 模型名**自由填写**（以平台当前文档为准）；留空则使用该平台的默认回退模型。
+   程序不维护模型名单，也不会按模型名判断是否支持视觉。
 4. 设置 Max Tokens、Temperature、思考深度。
 5. Google 平台可选择 **接口模式**：
-   - 原生 Gemini API（推荐）：支持 Gemini 4 的 thinking、函数调用签名、长输出续写；
+   - 原生 Gemini API（推荐）：支持 thinking、函数调用签名、长输出续写；
    - OpenAI 兼容端点：兼容旧接入方式。
 6. 保存。
+
+图片附件会以多模态方式发送；如果当前模型/接口不支持视觉，会自动回退为文本模式并在聊天中提示。
 
 > 如果保存后仍报 Key 无效：确认 Key 属于所选平台（Google Key 通常以 `AIza` 开头），
 > 且对应 API 已在 Google AI Studio 开通。
@@ -56,7 +55,7 @@
 
 AI 执行工具时，右侧「工具记录」会实时更新，点击卡片可查看参数与输出。
 
-- **read / glob / grep / write / edit / todolist / 网页工具**：直接执行，不弹确认框。
+- **read / glob / grep / view_image / write / edit / todolist / 网页工具**：直接执行，不弹确认框。
   write / edit 仍只能操作“已加载文件夹”内的文件，并禁止 `config/`、`.env`、`.git/` 等敏感路径。
 - **bash / powershell**：采用**黑名单**，默认自动执行；只有删除、下载/安装、系统修改、
   内联脚本（`python -c`、`cmd /c` 等）才弹确认框。
@@ -90,6 +89,14 @@ AI 的系统提示词只包含**工作区顶层条目**（最多 30 项），不
 
 附件按钮 📎 可一次选多个文件，发送后以卡片展示。二进制/超大文件只记录文件名，
 不会把乱码塞进上下文。
+
+图片（png/jpg/jpeg/gif/webp/bmp/ico）会转成多模态输入：Gemini 用 `inlineData`，
+OpenAI 兼容平台用 `image_url`。程序**不按模型名单判断视觉能力**；如果 API 明确返回
+“不支持图片/视觉”，会自动去掉图片并用文本重试一次，聊天里会提示已回退文本模式。
+图片 base64 不写入 `chat.json`，只保存文件名/类型等元数据，避免历史文件膨胀。
+
+Agent 在工作过程中也可以主动调用 `view_image` 查看工作区里的截图、设计稿、图表或
+报错截图；`read` 只读文本，图片需要走 `view_image`。
 
 ## 6. TODOLIST 与记忆
 

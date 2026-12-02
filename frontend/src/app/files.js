@@ -189,18 +189,49 @@ export const filesMixin = {
      * 添加文件到待发送列表
      */
     addPendingFiles(fileList) {
-        const binaryExts = ['png','jpg','jpeg','gif','webp','bmp','ico','pdf','zip','7z','rar',
-            'exe','dll','so','mp3','mp4','wav','avi','mkv','woff','woff2','ttf','xlsx','docx','pptx'];
+        const imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico'];
+        const binaryExts = ['pdf', 'zip', '7z', 'rar',
+            'exe', 'dll', 'so', 'mp3', 'mp4', 'wav', 'avi', 'mkv', 'woff', 'woff2', 'ttf', 'xlsx', 'docx', 'pptx'];
         for (const file of fileList) {
             const ext = String(file.name || '').split('.').pop().toLowerCase();
+            const isImage = imageExts.includes(ext);
             const isBinary = binaryExts.includes(ext);
 
+            if (isImage) {
+                if (file.size > 8 * 1024 * 1024) {
+                    this.pendingFiles.push({
+                        name: file.name,
+                        content: `[图片文件过大（${Math.round(file.size / 1024)}KB），已跳过视觉输入]`,
+                        size: file.size,
+                        kind: 'text',
+                    });
+                    this.renderPendingFiles();
+                    continue;
+                }
+                // 图片按 data URL 读入，后端会转成多模态 image_url / inlineData
+                const imgReader = new FileReader();
+                imgReader.onload = (e) => {
+                    this.pendingFiles.push({
+                        name: file.name,
+                        size: file.size,
+                        kind: 'image',
+                        mime: file.type || `image/${ext === 'jpg' ? 'jpeg' : ext}`,
+                        data_url: e.target.result,
+                    });
+                    this.renderPendingFiles();
+                };
+                imgReader.onerror = () => console.error('读取图片失败:', file.name);
+                imgReader.readAsDataURL(file);
+                continue;
+            }
+
             if (isBinary || file.size > 2 * 1024 * 1024) {
-                // 二进制/超大文件不按文本读入，避免乱码与内存暴涨
+                // 非图片二进制/超大文件不按文本读入，避免乱码与内存暴涨
                 this.pendingFiles.push({
                     name: file.name,
                     content: `[${isBinary ? '二进制' : '超大'}文件，未读取内容，仅记录文件名（${Math.round(file.size / 1024)}KB）]`,
                     size: file.size,
+                    kind: 'text',
                 });
                 this.renderPendingFiles();
                 continue;
@@ -211,7 +242,8 @@ export const filesMixin = {
                 this.pendingFiles.push({
                     name: file.name,
                     content: e.target.result,
-                    size: file.size
+                    size: file.size,
+                    kind: 'text',
                 });
                 this.renderPendingFiles();
             };
@@ -233,8 +265,9 @@ export const filesMixin = {
         container.style.display = 'flex';
         container.innerHTML = this.pendingFiles.map((f, i) => {
             const sizeStr = f.size > 1024 ? `${(f.size/1024).toFixed(1)}KB` : `${f.size}B`;
+            const icon = f.kind === 'image' ? '🖼️' : '📎';
             return `<div class="file-chip">
-                <span>📎 ${this.uiManager.escapeHtml(f.name)} (${sizeStr})</span>
+                <span>${icon} ${this.uiManager.escapeHtml(f.name)} (${sizeStr})</span>
                 <span class="remove-file" data-index="${i}">✕</span>
             </div>`;
         }).join('');

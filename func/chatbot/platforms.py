@@ -1,17 +1,17 @@
 """
 platforms.py - 平台注册表（单一事实来源）
 
-所有“平台 / 默认模型 / 接口地址 / 模型关键词”集中在这里，供以下模块复用：
-  - func.chatbot.tools_port_factory   （创建端口）
-  - func.chatbot.port                 （旧 ChatClient / 记忆概括）
-  - func.api.chat_routes              （系统提示词、旧版思维链）
-  - func.api.config_routes            （/api/platforms）
+重要原则：
+  - **不维护模型支持列表**。模型更新很快，任何硬编码列表都会过期；
+    模型名由用户在设置里自由填写，只有留空时才使用平台默认值。
+  - 平台 / 接口地址 / 默认模型（仅空值回退）集中在这里。
+  - 图片/视觉能力不做模型名单判断：先按多模态发送，只有 API 明确
+    返回“不支持图片/视觉”时才回退文本（见 vision.py）。
 
 设计说明：
   - 阿里 / DeepSeek / 智谱 / Kimi 保持原有 OpenAI 兼容接口不变。
-  - Google 默认走 Gemini 原生 GenerateContent API（对 Gemini 4 做了
-    thinkingLevel / thoughtSignature / continuationToken 适配）；
-    也可通过 google_api_mode="openai" 切回 Google 的 OpenAI 兼容端点。
+  - Google 默认走 Gemini 原生 GenerateContent API；也可通过
+    google_api_mode="openai" 切回 Google 的 OpenAI 兼容端点。
 """
 from typing import Any, Dict, List, Optional
 
@@ -24,12 +24,6 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
         "api_style": "openai",
         "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "default_model": "qwen-max",
-        "models": [
-            "qwen4-max", "qwen4-plus",
-            "qwen-max", "qwen-plus", "qwen-turbo", "qwen3-max",
-            "qwen3-coder-plus", "qwen3-coder-flash",
-        ],
-        "keywords": ["qwen", "通义"],
         "docs": "https://help.aliyun.com/zh/model-studio/",
         "api_key_hint": "阿里云百炼 DashScope API Key（sk-...）",
         "supports_thinking_level": True,
@@ -41,8 +35,6 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
         "api_style": "openai",
         "base_url": "https://api.deepseek.com",
         "default_model": "deepseek-chat",
-        "models": ["deepseek-chat", "deepseek-reasoner"],
-        "keywords": ["deepseek"],
         "docs": "https://api-docs.deepseek.com/",
         "api_key_hint": "DeepSeek 开放平台 API Key（sk-...）",
         "supports_thinking_level": True,
@@ -54,8 +46,6 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
         "api_style": "openai",
         "base_url": "https://open.bigmodel.cn/api/paas/v4/",
         "default_model": "glm-4-plus",
-        "models": ["glm-4-plus", "glm-4-air", "glm-4-flash", "glm-z1-plus"],
-        "keywords": ["glm", "chatglm"],
         "docs": "https://open.bigmodel.cn/dev/api",
         "api_key_hint": "智谱开放平台 API Key",
         "supports_thinking_level": True,
@@ -67,11 +57,6 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
         "api_style": "openai",
         "base_url": "https://api.moonshot.cn/v1",
         "default_model": "moonshot-v1-128k",
-        "models": [
-            "moonshot-v1-128k", "moonshot-v1-32k", "moonshot-v1-8k",
-            "kimi-k2.7-code", "kimi-k2.7",
-        ],
-        "keywords": ["moonshot", "kimi"],
         "docs": "https://platform.moonshot.cn/docs",
         "api_key_hint": "Moonshot 开放平台 API Key（sk-...）",
         "supports_thinking_level": True,
@@ -86,39 +71,15 @@ PLATFORMS: Dict[str, Dict[str, Any]] = {
         # Google 官方提供的 OpenAI 兼容端点（保留旧接入方式 / 旧版思维链降级用）
         "openai_base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "default_model": "gemini-4-argon",
-        "models": [
-            "gemini-4-argon",
-            "gemini-4-carbon",
-            "gemini-4-hydrogen",
-            "gemini-4-neon",
-            "gemini-3.8-flash",
-            "gemini-3.6-flash",
-            "gemini-3.5-flash",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash",
-        ],
-        "keywords": ["gemini", "gemma"],
         "docs": "https://aistudio.google.com/docs",
         "api_key_hint": "Google AI Studio API Key（AIza...）",
         "supports_thinking_level": True,
-        # Gemini 原生 thinkingLevel 只接受 low/medium/high（4 系另支持 xhigh）
         "thinking_levels": ["low", "medium", "high"],
-        "native_thinking_levels": ["low", "medium", "high"],
-        "xhigh_models": ["gemini-4-neon", "gemini-4-hydrogen"],
     },
 }
 
 DEFAULT_PLATFORM = "阿里"
 DEFAULT_GOOGLE_MODE = "native"
-
-# 用户常用的简写 -> 官方模型 ID
-MODEL_ALIASES = {
-    "gemini-4": "gemini-4-argon",
-    "gemini-4-pro": "gemini-4-carbon",
-    "gemini-4-flash": "gemini-4-hydrogen",
-    "gemini4": "gemini-4-argon",
-    "gemini-3": "gemini-3.8-flash",
-}
 
 # 兼容旧代码：只含 OpenAI 兼容 base_url（Google 使用其 OpenAI 兼容端点）
 PLATFORM_BASE_URLS: Dict[str, str] = {}
@@ -131,9 +92,8 @@ PLATFORM_DEFAULT_MODELS: Dict[str, str] = {
     pid: p["default_model"] for pid, p in PLATFORMS.items()
 }
 
-PLATFORM_MODEL_KEYWORDS: Dict[str, List[str]] = {
-    pid: list(p.get("keywords") or []) for pid, p in PLATFORMS.items()
-}
+# 保留空映射以兼容旧导入；不再用关键词判断模型属于哪个平台。
+PLATFORM_MODEL_KEYWORDS: Dict[str, List[str]] = {pid: [] for pid in PLATFORMS}
 
 PLATFORM_NAMES: List[str] = list(PLATFORMS.keys())
 
@@ -172,7 +132,8 @@ def get_base_url(platform: str, google_mode: str = DEFAULT_GOOGLE_MODE) -> str:
 
 
 def get_models(platform: str) -> List[str]:
-    return list(PLATFORMS.get(platform, {}).get("models") or [])
+    """兼容旧 API；不再返回硬编码模型列表。"""
+    return []
 
 
 def is_native_gemini(platform: str, google_mode: str = DEFAULT_GOOGLE_MODE) -> bool:
@@ -184,31 +145,10 @@ def resolve_model(
     model: Optional[str] = None,
     google_mode: str = DEFAULT_GOOGLE_MODE,
 ) -> str:
-    """
-    校验/修正 model 与 platform 的匹配关系。
-    - 空 → 平台默认模型
-    - 明显属于其它平台 → 平台默认模型
-    - 本平台关键词 / 无已知关键词（自定义模型名）→ 原样保留
-    """
-    default_model = get_default_model(platform)
+    """模型名自由填写；只有空值才回退平台默认模型，不做名单/关键词校验。"""
     if not model or not str(model).strip():
-        return default_model
-    model = str(model).strip()
-    model_lower = model.lower()
-
-    if platform == "Google" and model_lower in MODEL_ALIASES:
-        return MODEL_ALIASES[model_lower]
-
-    own_keywords = PLATFORM_MODEL_KEYWORDS.get(platform, [])
-    if any(k in model_lower for k in own_keywords):
-        return model
-
-    for other_platform, keywords in PLATFORM_MODEL_KEYWORDS.items():
-        if other_platform == platform:
-            continue
-        if any(k in model_lower for k in keywords):
-            return default_model
-    return model
+        return get_default_model(platform)
+    return str(model).strip()
 
 
 def thinking_levels_for(platform: str, model: str = "") -> List[str]:
@@ -226,8 +166,9 @@ def public_platforms() -> List[Dict[str, Any]]:
             "short_label": p.get("short_label", pid),
             "api_style": p.get("api_style", "openai"),
             "default_model": p.get("default_model", ""),
-            "models": list(p.get("models") or []),
-            "keywords": list(p.get("keywords") or []),
+            # 明确返回空列表：前端不再展示硬编码模型名单
+            "models": [],
+            "keywords": [],
             "docs": p.get("docs", ""),
             "api_key_hint": p.get("api_key_hint", ""),
             "supports_thinking_level": bool(p.get("supports_thinking_level", False)),

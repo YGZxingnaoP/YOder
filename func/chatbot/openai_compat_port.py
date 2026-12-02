@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 from openai import OpenAI
 
 from .platforms import get_label
+from .vision import has_images, strip_images, is_vision_unsupported_error
 
 
 _SAFETY_KEYWORDS = (
@@ -82,6 +83,106 @@ class OpenAICompatPort:
         return "max_tokens"
 
     # ── 主流程 ────────────────────────────────────────────
+    def _stream_once(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        callback: Callable[[str, str], None],
+        model: str,
+        max_tokens: int,
+        temperature: float,
+        stop_check: Callable[[], bool],
+        thinking_level: str,
+        emitted: Dict[str, bool],
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+        }
+        if tools:
+            params["tools"] = tools
+        if max_tokens:
+            params[self._max_tokens_key()] = max_tokens
+        if self._temperature_supported(model):
+            params["temperature"] = temperature
+        extra = self._extra_body(model, thinking_level)
+        if extra:
+            params["extra_body"] = extra
+
+        completion = self.client.chat.completions.create(**params)
+
+        content_parts: List[str] = []
+        thinking_parts: List[str] = []
+        tool_calls: Dict[int, Dict[str, Any]] = {}
+        finish_reason = "stop"
+
+        for chunk in completion:
+            if stop_check and stop_check():
+                finish_reason = "stopped"
+                break
+            choices = getattr(chunk, "choices", None)
+            if not choices:
+                continue
+            choice = choices[0]
+            delta = getattr(choice, "delta", None)
+            if delta is None:
+                continue
+            if getattr(choice, "finish_reason", None):
+                finish_reason = choice.finish_reason
+
+            reasoning = (
+                getattr(delta, "reasoning_content", None)
+                or getattr(delta, "reasoning", None)
+            )
+            if reasoning:
+                emitted["any"] = True
+                thinking_parts.append(reasoning)
+                callback("thinking", reasoning)
+
+            content = getattr(delta, "content", None)
+            if content:
+                emitted["any"] = True
+                content_parts.append(content)
+                callback("content", content)
+
+            for tc in (getattr(delta, "tool_calls", None) or []):
+                emitted["any"] = True
+                idx = getattr(tc, "index", 0) or 0
+                slot = tool_calls.setdefault(idx, {
+                    "id": "",
+                    "type": "function",
+                    "function": {"name": "", "arguments": ""},
+                })
+                if getattr(tc, "id", None):
+                    slot["id"] = tc.id
+                fn = getattr(tc, "function", None)
+                if fn is not None:
+                    if getattr(fn, "name", None):
+                        slot["function"]["name"] += fn.name
+                    if getattr(fn, "arguments", None):
+                        slot["function"]["arguments"] += fn.arguments
+
+        ordered = [tool_calls[i] for i in sorted(tool_calls.keys())]
+        for tc in ordered:
+            if not tc.get("id"):
+                tc["id"] = f"call_{uuid.uuid4().hex[:12]}"
+            if not isinstance(tc["function"].get("arguments"), str):
+                tc["function"]["arguments"] = _json_dumps_args(
+                    tc["function"].get("arguments")
+                )
+
+        if ordered:
+            finish_reason = "tool_calls"
+
+        return {
+            "content": "".join(content_parts),
+            "thinking": "".join(thinking_parts),
+            "tool_calls": ordered,
+            "finish_reason": finish_reason,
+            "provider_extra": {},
+        }
+
     def chat_with_tools(
         self,
         messages: List[Dict[str, Any]],
@@ -96,96 +197,28 @@ class OpenAICompatPort:
     ) -> Dict[str, Any]:
         model = model or self.default_model
         callback = callback or (lambda _t, _d: None)
+        emitted = {"any": False}
+        had_images = has_images(messages)
 
         try:
-            params: Dict[str, Any] = {
-                "model": model,
-                "messages": messages,
-                "stream": True,
-            }
-            if tools:
-                params["tools"] = tools
-            if max_tokens:
-                params[self._max_tokens_key()] = max_tokens
-            if self._temperature_supported(model):
-                params["temperature"] = temperature
-            extra = self._extra_body(model, thinking_level)
-            if extra:
-                params["extra_body"] = extra
-
-            completion = self.client.chat.completions.create(**params)
-
-            content_parts: List[str] = []
-            thinking_parts: List[str] = []
-            tool_calls: Dict[int, Dict[str, Any]] = {}
-            finish_reason = "stop"
-
-            for chunk in completion:
-                if stop_check and stop_check():
-                    finish_reason = "stopped"
-                    break
-                choices = getattr(chunk, "choices", None)
-                if not choices:
-                    continue
-                choice = choices[0]
-                delta = getattr(choice, "delta", None)
-                if delta is None:
-                    continue
-                if getattr(choice, "finish_reason", None):
-                    finish_reason = choice.finish_reason
-
-                # 思考内容：兼容 reasoning_content（DeepSeek/Kimi/GLM）与 reasoning
-                reasoning = (
-                    getattr(delta, "reasoning_content", None)
-                    or getattr(delta, "reasoning", None)
-                )
-                if reasoning:
-                    thinking_parts.append(reasoning)
-                    callback("thinking", reasoning)
-
-                content = getattr(delta, "content", None)
-                if content:
-                    content_parts.append(content)
-                    callback("content", content)
-
-                for tc in (getattr(delta, "tool_calls", None) or []):
-                    idx = getattr(tc, "index", 0) or 0
-                    slot = tool_calls.setdefault(idx, {
-                        "id": "",
-                        "type": "function",
-                        "function": {"name": "", "arguments": ""},
-                    })
-                    if getattr(tc, "id", None):
-                        slot["id"] = tc.id
-                    fn = getattr(tc, "function", None)
-                    if fn is not None:
-                        if getattr(fn, "name", None):
-                            slot["function"]["name"] += fn.name
-                        if getattr(fn, "arguments", None):
-                            slot["function"]["arguments"] += fn.arguments
-
-            ordered = [tool_calls[i] for i in sorted(tool_calls.keys())]
-            for tc in ordered:
-                if not tc.get("id"):
-                    tc["id"] = f"call_{uuid.uuid4().hex[:12]}"
-                # 部分平台把 arguments 直接给成对象
-                if not isinstance(tc["function"].get("arguments"), str):
-                    tc["function"]["arguments"] = _json_dumps_args(
-                        tc["function"].get("arguments")
+            return self._stream_once(
+                messages, tools, callback, model, max_tokens, temperature,
+                stop_check, thinking_level, emitted,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # 只有在“尚未输出任何内容”且错误明确指向图片/视觉不支持时才回退
+            if had_images and not emitted["any"] and is_vision_unsupported_error(str(exc)):
+                try:
+                    result = self._stream_once(
+                        strip_images(messages), tools, callback, model,
+                        max_tokens, temperature, stop_check, thinking_level,
+                        emitted,
                     )
+                    result["provider_extra"] = {"vision_fallback": True}
+                    return result
+                except Exception as retry_exc:  # noqa: BLE001
+                    exc = retry_exc
 
-            if ordered:
-                finish_reason = "tool_calls"
-
-            return {
-                "content": "".join(content_parts),
-                "thinking": "".join(thinking_parts),
-                "tool_calls": ordered,
-                "finish_reason": finish_reason,
-                "provider_extra": {},
-            }
-
-        except Exception as exc:  # noqa: BLE001 - 统一转成用户可读错误
             message = friendly_error(self.platform, exc)
             callback("error", message)
             return {

@@ -28,6 +28,7 @@ from urllib.parse import quote
 import requests
 
 from .openai_compat_port import OpenAICompatPort, friendly_error
+from .vision import has_images, strip_images, is_vision_unsupported_error
 
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -503,6 +504,7 @@ class GeminiToolsPort:
                     key = call_id
                     if key not in state["seen_calls"]:
                         state["seen_calls"].add(key)
+                        state["emitted"] = True
                         args = fc.get("args") or {}
                         state["tool_calls"].append({
                             "id": call_id,
@@ -520,6 +522,7 @@ class GeminiToolsPort:
                 state["parts"].append(part)
 
                 if text is not None and text != "":
+                    state["emitted"] = True
                     if part.get("thought"):
                         state["thinking_parts"].append(text)
                         callback("thinking", text)
@@ -545,6 +548,7 @@ class GeminiToolsPort:
         payload = self._build_payload(
             messages, tools, model, max_tokens, temperature, thinking_level
         )
+        had_images = has_images(messages)
 
         state: Dict[str, Any] = {
             "content_parts": [],
@@ -555,6 +559,7 @@ class GeminiToolsPort:
             "finish_reason": "STOP",
             "continuation_token": None,
             "usage": {},
+            "emitted": False,
         }
 
         try:
@@ -633,6 +638,18 @@ class GeminiToolsPort:
             }
 
         except GeminiAPIError as exc:
+            # 只有错误明确指向“不支持图片/视觉”且尚未输出内容时才回退
+            if (had_images and not state.get("emitted")
+                    and is_vision_unsupported_error(str(exc))):
+                fallback = self.chat_with_tools(
+                    strip_images(messages), tools, callback, model,
+                    max_tokens, temperature, stop_check, thinking_level,
+                )
+                if isinstance(fallback, dict) and fallback.get("finish_reason") != "error":
+                    extra = fallback.get("provider_extra") or {}
+                    extra["vision_fallback"] = True
+                    fallback["provider_extra"] = extra
+                return fallback
             callback("error", str(exc))
             return {
                 "content": "",

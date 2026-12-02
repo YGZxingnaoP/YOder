@@ -353,33 +353,60 @@ async def chat(request: ChatRequest):
 
             api_messages = prepare_messages(all_messages, memory_rounds)
 
-            # 4. 构建给 AI 的用户消息（文本 + 文件内容）
-            user_message_for_ai = request.message
+            # 4. 构建给 AI 的用户消息：文本附件 + 图片多模态块
             user_files_data = request.files or []
-            if user_files_data:
-                file_sections = []
-                for f in user_files_data:
-                    file_sections.append(
-                        f"\n\n[附件文件: {f.get('name', '?')}]\n"
+            text_sections = []
+            image_blocks = []
+            for f in user_files_data:
+                f = f if isinstance(f, dict) else {}
+                name = f.get("name", "?")
+                data_url = str(f.get("data_url") or "")
+                kind = f.get("kind") or (
+                    "image" if data_url.startswith("data:image/") else "text"
+                )
+                if kind == "image" and data_url.startswith("data:image/"):
+                    image_blocks.append({
+                        "type": "image_url",
+                        "image_url": {"url": data_url},
+                    })
+                    text_sections.append(f"\n\n[图片附件: {name}]")
+                else:
+                    text_sections.append(
+                        f"\n\n[附件文件: {name}]\n"
                         f"--- 内容 ---\n{f.get('content', '')}\n--- 结束 ---"
                     )
-                user_message_for_ai = (
-                    request.message + "".join(file_sections)
-                    if request.message else "".join(file_sections).strip()
-                )
 
-            # 4.5 保存用户消息到历史（仅存文本，文件存为 metadata）
+            ai_text = request.message + "".join(text_sections)
+            if image_blocks:
+                ai_content = (
+                    [{"type": "text", "text": ai_text or "请查看图片附件"}]
+                    + image_blocks
+                )
+            else:
+                ai_content = ai_text
+
+            # 4.5 保存用户消息到历史（文本内容/文件元数据；图片 base64 不写盘）
             user_msg_id = str(uuid.uuid4())[:8]
             user_msg_record = {"role": "user", "content": request.message, "id": user_msg_id}
             if user_files_data:
                 user_msg_record["files"] = [
-                    {"name": f.get("name", "?"), "size": f.get("size", 0)}
-                    for f in user_files_data
+                    {
+                        "name": f.get("name", "?"),
+                        "size": f.get("size", 0),
+                        "kind": f.get("kind", "text"),
+                        "mime": f.get("mime", ""),
+                    }
+                    for f in user_files_data if isinstance(f, dict)
                 ]
                 user_msg_record["files_full"] = [
-                    {"name": f.get("name", "?"), "size": f.get("size", 0),
-                     "content": f.get("content", "")}
-                    for f in user_files_data
+                    {
+                        "name": f.get("name", "?"),
+                        "size": f.get("size", 0),
+                        "kind": f.get("kind", "text"),
+                        "mime": f.get("mime", ""),
+                        "content": "" if f.get("kind") == "image" else f.get("content", ""),
+                    }
+                    for f in user_files_data if isinstance(f, dict)
                 ]
 
             # 落盘用完整历史；API 用裁剪副本（附件文本只进 API，不重复写盘）
@@ -388,7 +415,7 @@ async def chat(request: ChatRequest):
 
             api_user_msg = dict(user_msg_record)
             if user_files_data:
-                api_user_msg["content"] = user_message_for_ai
+                api_user_msg["content"] = ai_content
             api_messages.append(api_user_msg)
             api_user_start = len(api_messages) - 1
 
@@ -399,7 +426,7 @@ async def chat(request: ChatRequest):
                 """把本次生成新增的 assistant/tool 消息合并进完整历史。"""
                 tail = [
                     m for m in api_snapshot[api_user_start + 1:]
-                    if isinstance(m, dict)
+                    if isinstance(m, dict) and not m.get("_synthetic")
                 ]
                 _atomic_write_chat(
                     chat_file, all_before_user + [user_msg_record] + tail
@@ -418,7 +445,8 @@ async def chat(request: ChatRequest):
                 return _stop_flags.get(request.chat_id, False)
 
             # ═══ 旧版思维链模式 ═══
-            legacy_chain = cfg.get("legacy_chain", False)
+            # 旧版管线是纯文本的；带图片时强制走标准多模态模式
+            legacy_chain = cfg.get("legacy_chain", False) and not image_blocks
             if legacy_chain:
                 from openai import OpenAI
 

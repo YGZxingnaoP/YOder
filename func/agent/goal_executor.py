@@ -16,6 +16,7 @@ from typing import Dict, Any, List, Callable, Optional
 
 from func.tools import runtime as tool_runtime
 from func.tools.risk import build_confirm_payload
+from func.chatbot.vision import strip_images
 
 
 def _write_chat_file(chat_file: str, messages: List[Dict[str, Any]]) -> None:
@@ -62,14 +63,17 @@ class GoalExecutor:
 
     def _persist(self, messages: List[Dict[str, Any]]) -> None:
         """落盘：优先用上层回调（保留被裁剪的完整历史），否则直接写 chat_file。"""
+        # 工具加载的图片以隐藏 user 消息形式存在于 API 上下文中，
+        # 但不写入 chat.json（避免 base64 膨胀历史）。
+        clean = [m for m in messages if not (isinstance(m, dict) and m.get("_synthetic"))]
         if self.save_callback:
             try:
-                self.save_callback(list(messages))
+                self.save_callback(clean)
                 return
             except Exception:
                 pass
         if self.chat_file:
-            _write_chat_file(self.chat_file, list(messages))
+            _write_chat_file(self.chat_file, clean)
 
     async def execute(
         self,
@@ -109,6 +113,7 @@ class GoalExecutor:
 
         self.result = {"stopped": False, "tool_calls": 0, "iterations": 0}
         self._ai_result = {}
+        self._vision_fallback_notified = False
 
         # 每轮生成开始：重置该 chat 的停止事件（新建）
         self._stop_event = None
@@ -144,6 +149,14 @@ class GoalExecutor:
                     yield item
                 result = self._ai_result
 
+                # 图片视觉回退：只在模型/接口明确不支持图片时发生。
+                # 后续轮次去掉图片块，避免每轮都重试并重复提示。
+                if (result.get("provider_extra") or {}).get("vision_fallback") \
+                        and not self._vision_fallback_notified:
+                    self._vision_fallback_notified = True
+                    messages[:] = strip_images(messages)
+                    yield "\x02" + "\n\n> 当前模型不支持图片输入，已自动回退为文本模式。\n"
+
                 # 检查停止信号
                 if should_stop():
                     stopped = True
@@ -162,6 +175,7 @@ class GoalExecutor:
                 if result.get("tool_calls"):
                     tool_round += 1
                     tool_messages = []
+                    followup_images = []
                     calls = result["tool_calls"]
 
                     for tc in calls:
@@ -289,6 +303,13 @@ class GoalExecutor:
                         if should_stop():
                             stopped = True
 
+                        # view_image：图片不塞进 tool 文本，而是在 tool 结果之后
+                        # 追加一条隐藏 user 多模态消息，供下一轮模型查看。
+                        if name == "view_image" and tool is not None:
+                            img = getattr(tool, "last_image", None)
+                            if isinstance(img, dict) and img.get("data_url"):
+                                followup_images.append(img)
+
                         # todolist：广播当前任务列表，前端实时渲染任务面板
                         if name == "todolist" and tool is not None:
                             try:
@@ -331,6 +352,20 @@ class GoalExecutor:
                         assistant_msg.update(extra)
                     messages.append(assistant_msg)
                     messages.extend(tool_messages)
+
+                    # 把 view_image 加载的图片放到工具结果之后；_synthetic 不会写盘
+                    if not stopped:
+                        for img in followup_images:
+                            messages.append({
+                                "role": "user",
+                                "_synthetic": True,
+                                "content": [
+                                    {"type": "text",
+                                     "text": f"[查看图片: {img.get('rel_path') or img.get('name')}]"},
+                                    {"type": "image_url",
+                                     "image_url": {"url": img["data_url"]}},
+                                ],
+                            })
 
                     # 增量落盘（整轮完成）
                     if self.chat_file or self.save_callback:

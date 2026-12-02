@@ -93,8 +93,9 @@ export const messageMixin = {
                 const sizeStr = f.size > 1024 ? `${(f.size/1024).toFixed(1)}KB` : `${f.size}B`;
                 const safeName = this.escapeHtml(f.name || '?');
                 const attrName = this.escapeAttr(f.name || '?');
+                const icon = f.kind === 'image' ? '🖼️' : '📎';
                 html += `<div class="file-card" data-filename="${attrName}">
-                    <span class="file-card-icon">📎</span>
+                    <span class="file-card-icon">${icon}</span>
                     <span class="file-card-name">${safeName}</span>
                     <span class="file-card-size">${sizeStr}</span>
                 </div>`;
@@ -120,12 +121,18 @@ export const messageMixin = {
             el.appendChild(deleteBtn);
         }
 
-        // 文件卡片：把内容挂在 JS 属性上，点击时再展示（不做 DOM 属性内联）
-        const fileContents = (msg.files || []).map(f => f.content || '');
+        // 文件卡片：内容/图片挂在 JS 属性上，点击时再展示
+        const fileList = msg.files || [];
         el.querySelectorAll('.file-card').forEach((card, idx) => {
-            card._fileContent = fileContents[idx] || '';
+            const f = fileList[idx] || {};
+            card._fileContent = f.content || '';
+            card._fileDataUrl = f.data_url || '';
             card.addEventListener('click', () => {
-                this.showFileContentModal(card.dataset.filename, card._fileContent || '(空文件)');
+                this.showFileContentModal(
+                    card.dataset.filename,
+                    card._fileContent || '(空文件)',
+                    card._fileDataUrl || '',
+                );
             });
         });
 
@@ -342,7 +349,7 @@ export const messageMixin = {
     /**
      * 显示文件附件内容弹窗
      */
-    showFileContentModal(filename, content) {
+    showFileContentModal(filename, content, dataUrl = '') {
         let modal = document.getElementById('file-content-modal');
         if (!modal) {
             // 动态创建弹窗
@@ -371,7 +378,13 @@ export const messageMixin = {
         const title = modal.querySelector('#file-modal-title');
         const body = modal.querySelector('#file-modal-body');
         title.textContent = `📎 ${filename}`;
-        body.innerHTML = `<pre class="file-content-pre">${this.escapeHtml(content || '(空文件)')}</pre>`;
+        if (dataUrl && String(dataUrl).startsWith('data:image/')) {
+            body.innerHTML = `<img alt="${this.escapeAttr(filename)}"
+                style="max-width:100%;height:auto;display:block;margin:0 auto;border-radius:8px;"
+                src="${this.escapeAttr(dataUrl)}">`;
+        } else {
+            body.innerHTML = `<pre class="file-content-pre">${this.escapeHtml(content || '(空文件)')}</pre>`;
+        }
         modal.style.display = 'flex';
     },
     

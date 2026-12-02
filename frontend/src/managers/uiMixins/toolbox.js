@@ -16,6 +16,7 @@ export const toolboxMixin = {
                 section: '文件操作',
                 tools: [
                     { id: 'read', name: '读取文件', desc: '读取指定路径的文件内容' },
+                    { id: 'view_image', name: '查看图片', desc: '把工作区图片加载到视觉上下文' },
                     { id: 'write', name: '写入文件', desc: '将内容写入指定文件' },
                     { id: 'edit', name: '编辑文件', desc: '对文件进行查找替换编辑' },
                 ]

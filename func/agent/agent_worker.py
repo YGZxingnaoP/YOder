@@ -50,12 +50,13 @@ class AgentWorker:
 
     def _register_builtin_tools(self):
         from func.tools.builtin import (
-            ReadTool, WriteTool, EditTool, GlobTool, GrepTool, BashTool,
-            PowerShellTool, WebSearchTool, WebBrowseTool, EdgeCheckTool, TodoListTool,
+            ReadTool, ViewImageTool, WriteTool, EditTool, GlobTool, GrepTool,
+            BashTool, PowerShellTool, WebSearchTool, WebBrowseTool,
+            EdgeCheckTool, TodoListTool,
         )
-        for cls in (ReadTool, WriteTool, EditTool, GlobTool, GrepTool, BashTool,
-                    PowerShellTool, WebSearchTool, WebBrowseTool, EdgeCheckTool,
-                    TodoListTool):
+        for cls in (ReadTool, ViewImageTool, WriteTool, EditTool, GlobTool,
+                    GrepTool, BashTool, PowerShellTool, WebSearchTool,
+                    WebBrowseTool, EdgeCheckTool, TodoListTool):
             self.tool_registry.register(cls)
 
     def process_message(self, user_message: str,

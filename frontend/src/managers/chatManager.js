@@ -216,7 +216,10 @@ export class ChatManager {
                     const files = (m.files_full || m.files || []).map(f => ({
                         name: f.name || '?',
                         size: f.size || 0,
-                        content: f.content || ''
+                        kind: f.kind || 'text',
+                        mime: f.mime || '',
+                        content: f.content || '',
+                        data_url: f.data_url || '',
                     }));
                     state.messages.push({
                         id: this._genId(),
@@ -345,7 +348,10 @@ export class ChatManager {
             backendFiles = files.map(f => ({
                 name: f.name,
                 size: f.size,
-                content: f.content || ''
+                kind: f.kind || 'text',
+                mime: f.mime || '',
+                content: f.content || '',
+                data_url: f.data_url || '',
             }));
         }
 
@@ -355,7 +361,14 @@ export class ChatManager {
             role: 'user',
             roundIndex: state.messages.filter(m => m.role === 'user').length,
             text: message,
-            files: files.map(f => ({ name: f.name, size: f.size, content: f.content || '' })),
+            files: files.map(f => ({
+                name: f.name,
+                size: f.size,
+                kind: f.kind || 'text',
+                mime: f.mime || '',
+                content: f.content || '',
+                data_url: f.data_url || '',
+            })),
             isStreaming: false,
         };
         state.messages.push(userMsg);
