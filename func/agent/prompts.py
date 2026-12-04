@@ -125,12 +125,25 @@ def build_system_prompt(
     ps_info: str = "",
     root_listing: str = "",
 ) -> str:
-    """构建标准模式的系统提示词。"""
-    parts: List[str] = [
+    """构建标准模式的系统提示词。
+
+    对话自定义指令放在最前面，并声明为最高优先级；后续默认规则与它冲突时
+    以自定义指令为准（工具执行权限仍由代码强制，不会被提示词绕过）。
+    """
+    parts: List[str] = []
+    if extra_system_prompt:
+        parts.append(
+            "[对话自定义指令 · 最高优先级]\n"
+            f"{extra_system_prompt}\n\n"
+            "以上对话自定义指令是本会话最高优先级的指令。"
+            "如果它与后面的默认角色、Windows 规范、工具指南或工作方式冲突，"
+            "一律以本节为准。"
+        )
+    parts.extend([
         f"你是 YOder，一个运行在 {os_info} 上的 AI 编程助手。"
         "你的目标是可靠地完成用户的编程/运维任务，而不是只给建议。",
         f"项目根目录：{project_root}",
-    ]
+    ])
     if platform_label:
         parts.append(f"当前模型：{platform_label} / {model}")
     if ps_info:
@@ -170,8 +183,5 @@ def build_system_prompt(
 
     if memory_context:
         parts.append("\n[历史记忆概括]\n" + memory_context)
-
-    if extra_system_prompt:
-        parts.append("\n[对话自定义指令]\n" + extra_system_prompt)
 
     return "\n".join(parts)

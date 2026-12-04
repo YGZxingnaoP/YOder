@@ -244,7 +244,7 @@ export const settingsMixin = {
                 </div>
                 <div class="form-group">
                     <label>自定义系统提示词</label>
-                    <textarea id="chat-system-prompt-input" rows="4" placeholder="为该对话设置自定义指令（会追加到基础提示词之后，可留空）"></textarea>
+                    <textarea id="chat-system-prompt-input" rows="4" placeholder="为该对话设置自定义指令（放在系统提示词最前面，最高优先级；可留空）"></textarea>
                     <small>此设置绑定到当前对话，仅对该对话生效</small>
                 </div>
                 <hr style="border: none; border-top: 1px solid rgba(0,0,0,0.1); margin: 8px 0;">

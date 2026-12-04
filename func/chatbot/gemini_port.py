@@ -376,6 +376,10 @@ class GeminiToolsPort:
         return payload
 
     # ── HTTP ─────────────────────────────────────────────
+    # 5xx 是网关/后端瞬时故障，退避重试有意义；429 不在此列（额度问题重试无用）
+    _RETRYABLE_STATUS = frozenset({500, 502, 503, 504})
+    _MAX_OPEN_RETRIES = 3
+
     def _open_stream(self, model: str, payload: Dict[str, Any]):
         model_id = (model or self.default_model).strip()
         if model_id.startswith("models/"):
@@ -389,18 +393,36 @@ class GeminiToolsPort:
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
-        resp = self.session.post(
-            url, json=payload, headers=headers, stream=True,
-            timeout=(15, self.timeout),
-        )
-        if resp.status_code != 200:
+        for attempt in range(self._MAX_OPEN_RETRIES + 1):
+            resp = self.session.post(
+                url, json=payload, headers=headers, stream=True,
+                timeout=(15, self.timeout),
+            )
+            if resp.status_code == 200:
+                return resp
             body = ""
             try:
                 body = resp.text
             except Exception:
                 pass
-            raise GeminiAPIError(self._explain_http_error(resp.status_code, body))
-        return resp
+            if (resp.status_code not in self._RETRYABLE_STATUS
+                    or attempt >= self._MAX_OPEN_RETRIES):
+                raise GeminiAPIError(
+                    self._explain_http_error(resp.status_code, body)
+                )
+            delay = float(2 ** attempt)
+            retry_after = resp.headers.get("Retry-After")
+            if retry_after:
+                try:
+                    delay = min(max(delay, float(retry_after)), 30.0)
+                except ValueError:
+                    pass
+            try:
+                resp.close()
+            except Exception:
+                pass
+            time.sleep(delay)
+        raise GeminiAPIError("Gemini 服务暂时不可用，请稍后重试。")
 
     @staticmethod
     def _explain_http_error(status: int, body: str) -> str:
@@ -424,9 +446,21 @@ class GeminiToolsPort:
             return ("Gemini 找不到该模型：请检查模型名（例如 gemini-4-argon）"
                     f"是否为当前 API 版本可用。\n原始错误：{detail}")
         if status == 429:
-            return "Gemini 请求频率或额度超限（429），请稍后重试。"
+            # 免费层调用「付费专属模型」同样返回 429，必须把原始错误带出来才能区分
+            hint = ""
+            if any(k in low for k in ("free tier", "paid", "billing", "upgrade")):
+                hint = (
+                    "\n提示：当前项目可能处于免费层，该模型仅对付费层开放。"
+                    "免费层可改用 gemini-4-hydrogen 或 gemini-3.8-flash。"
+                )
+            return f"Gemini 请求频率或额度超限（429）{hint}\n原始错误：{detail}"
         if status >= 500:
-            return f"Gemini 服务暂时不可用（HTTP {status}），请稍后重试。"
+            brief = (detail or "").strip().replace("\n", " ")
+            if len(brief) > 300:
+                brief = brief[:300] + "…"
+            msg = (f"Gemini 服务暂时不可用（HTTP {status}）："
+                   "通常是网关或后端瞬时故障，程序已自动重试，仍失败请稍后重试。")
+            return f"{msg}\n原始错误：{brief}" if brief else msg
         return f"Gemini 接口错误（HTTP {status}）：{detail}"
 
     # ── 流式解析 ──────────────────────────────────────────

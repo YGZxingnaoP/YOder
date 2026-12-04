@@ -12,6 +12,7 @@ Gemini 原生端口测试（不依赖网络 / API Key）
 import json
 import os
 import sys
+from unittest import mock
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
@@ -34,10 +35,11 @@ def sse(*chunks) -> bytes:
 
 
 class FakeResponse:
-    def __init__(self, lines=None, status_code=200, text=""):
+    def __init__(self, lines=None, status_code=200, text="", headers=None):
         self.lines = lines or []
         self.status_code = status_code
         self._text = text
+        self.headers = headers or {}
         self.closed = False
 
     def iter_lines(self, chunk_size=1024):
@@ -261,6 +263,44 @@ def test_http_error_message():
     )
     assert result["finish_reason"] == "error"
     assert any("Key" in d for _, d in errors)
+
+
+def test_503_retries_then_succeeds():
+    lines = sse({"candidates": [{
+        "content": {"parts": [{"text": "ok"}]},
+        "finishReason": "STOP",
+    }]})
+    err = '{"error": {"message": "backend unavailable"}}'
+    port = make_port([
+        FakeResponse(status_code=503, text=err),
+        FakeResponse(status_code=503, text=err),
+        FakeResponse(lines),
+    ])
+    with mock.patch("func.chatbot.gemini_port.time.sleep") as sleep:
+        result = port.chat_with_tools(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[], model="gemini-4-hydrogen",
+        )
+    assert result["content"] == "ok"
+    assert result["finish_reason"] == "stop"
+    assert len(port.session.calls) == 3
+    assert [c.args[0] for c in sleep.call_args_list] == [1.0, 2.0]
+
+
+def test_503_retry_exhausted_reports_detail():
+    err = '{"error": {"message": "backend unavailable"}}'
+    port = make_port([FakeResponse(status_code=503, text=err) for _ in range(4)])
+    errors = []
+    with mock.patch("func.chatbot.gemini_port.time.sleep"):
+        result = port.chat_with_tools(
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[], model="gemini-4-hydrogen",
+            callback=lambda t, d: errors.append(d) if t == "error" else None,
+        )
+    assert result["finish_reason"] == "error"
+    assert len(port.session.calls) == 4
+    assert "503" in errors[0]
+    assert "backend unavailable" in errors[0]
 
 
 def test_schema_cleaning():

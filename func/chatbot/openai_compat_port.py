@@ -36,7 +36,7 @@ def friendly_error(platform: str, exc: Exception) -> str:
     if "404" in low or "model not found" in low or "does not exist" in low:
         return f"{label} 找不到该模型：请检查模型名是否与平台匹配（当前平台：{label}）。"
     if "429" in low or "rate limit" in low or "quota" in low:
-        return f"{label} 请求频率或额度超限（429），请稍后重试。"
+        return f"{label} 请求频率或额度超限（429），请稍后重试。\n原始错误：{text}"
     if "context length" in low or "maximum context" in low or "too many tokens" in low:
         return f"{label} 上下文超出模型上限：请减少附件内容、降低记忆轮数，或新建对话。"
     if "timeout" in low or "timed out" in low:
